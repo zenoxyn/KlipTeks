@@ -1,0 +1,242 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  addSpeaker,
+  buildActiveCaptionChunk,
+  filterSegmentsForTrim,
+  formatAssTime,
+  formatSrtTime,
+  formatTimestamp,
+  generateAss,
+  generateSrt,
+  hexToAssColor,
+  mergeSegments,
+  removeSpeakerAndReassign,
+  renameSpeaker,
+  splitSegment,
+  tokenizeWords,
+  updateSpeakerColor,
+  wrapTextLines,
+} from './captions';
+import { CAPTION_PRESETS } from '../data/presets';
+import type { CaptionSegment, SpeakerProfile } from '../types/caption';
+
+test('formatTimestamp, formatSrtTime, and formatAssTime format boundaries accurately', () => {
+  assert.equal(formatTimestamp(0), '0:00.0');
+  assert.equal(formatTimestamp(69.45), '1:09.4');
+  assert.equal(formatSrtTime(65.25), '00:01:05,250');
+  assert.equal(formatAssTime(65.25), '0:01:05.25');
+});
+
+test('hexToAssColor swaps RGB to BGR and inverts alpha correctly', () => {
+  assert.equal(hexToAssColor('#FACC15', 1), '&H0015CCFA');
+  assert.equal(hexToAssColor('#FFFFFF', 1), '&H00FFFFFF');
+  assert.equal(hexToAssColor('#000000', 0), '&HFF000000');
+  assert.equal(hexToAssColor('#000000', 0.5), '&H80000000');
+});
+
+test('tokenizeWords partitions total segment duration monotonically', () => {
+  const words = tokenizeWords('Jadi dokter di Banyuwangi!', 10, 14);
+  assert.equal(words.length, 4);
+  assert.equal(words[0].start, 10);
+  assert.equal(words[3].end, 14);
+  for (let i = 1; i < words.length; i++) {
+    assert.ok(words[i].start >= words[i - 1].start);
+    assert.ok(words[i].end > words[i].start);
+  }
+});
+
+test('buildActiveCaptionChunk selects the right chunk and active word without 1-word orphans', () => {
+  const seg: CaptionSegment = {
+    id: 's1',
+    start: 0,
+    end: 5,
+    speakerId: 'spk-1',
+    text: 'Aku nggak ngerti bahasane jadi pakai isyarat',
+  };
+  const chunkEarly = buildActiveCaptionChunk(seg, 0.2, 'chunk-pop', 3);
+  assert.ok(chunkEarly);
+  assert.equal(chunkEarly.words.length, 3);
+  assert.equal(chunkEarly.activeWordIndex, 0);
+
+  const chunkLate = buildActiveCaptionChunk(seg, 4.9, 'chunk-pop', 3);
+  assert.ok(chunkLate);
+  // 7 words with size 3 merges trailing 1-word orphan into chunk 2 (length 4)
+  assert.equal(chunkLate.words.length, 4);
+  assert.equal(chunkLate.chunkIndex, 1);
+  assert.equal(chunkLate.activeWordIndex, 3);
+});
+
+test('splitSegment and mergeSegments round-trip text and preserve time bounds', () => {
+  const original: CaptionSegment = {
+    id: 's10',
+    start: 2,
+    end: 6,
+    speakerId: 'host',
+    text: 'Suku Osing dan bahasa Madura',
+    emphasisWords: ['Osing'],
+  };
+  const split = splitSegment(original);
+  assert.ok(split);
+  const [a, b] = split;
+  assert.equal(a.start, 2);
+  assert.equal(b.end, 6);
+  assert.equal(a.end, b.start);
+
+  const merged = mergeSegments(a, b);
+  assert.equal(merged.text, original.text);
+  assert.equal(merged.start, 2);
+  assert.equal(merged.end, 6);
+});
+
+test('filterSegmentsForTrim removes out-of-range outro cues and shifts start times', () => {
+  const segs: CaptionSegment[] = [
+    { id: '1', start: 0, end: 3, speakerId: 'a', text: 'Intro' },
+    { id: '2', start: 10, end: 14, speakerId: 'a', text: 'Middle' },
+    { id: '3', start: 69.5, end: 71.2, speakerId: 'a', text: 'Outro' },
+  ];
+  const filtered = filterSegmentsForTrim(segs, {
+    start: 2,
+    end: 69.4,
+    removeOutro: true,
+    outroStart: 69.5,
+  });
+  assert.equal(filtered.length, 2);
+  assert.equal(filtered[0].start, 0);
+  assert.equal(filtered[0].end, 1);
+  assert.equal(filtered[1].start, 8);
+});
+
+test('wrapTextLines wraps cleanly without losing words', () => {
+  const wrapped = wrapTextLines('Cerita dokter muda magang di Banyuwangi', 20);
+  assert.ok(wrapped.length >= 2);
+  assert.equal(wrapped.join(' '), 'Cerita dokter muda magang di Banyuwangi');
+});
+
+test('generateSrt and generateAss produce valid subtitle payloads with colors and hook', () => {
+  const segs: CaptionSegment[] = [
+    {
+      id: '1',
+      start: 0,
+      end: 3,
+      speakerId: 'host',
+      text: 'Kamu pas di Puskesmas udah nge-feel jadi dokter?',
+      emphasisWords: ['Puskesmas', 'dokter'],
+    },
+  ];
+  const speakers: SpeakerProfile[] = [
+    { id: 'host', name: 'Host', color: '#FACC15' },
+  ];
+  const preset = CAPTION_PRESETS[0];
+  const trim = { start: 0, end: 69.45, removeOutro: true, outroStart: 69.52 };
+
+  const srt = generateSrt(segs, trim);
+  assert.match(srt, /00:00:00,000 --> 00:00:03,000/);
+  assert.match(srt, /Puskesmas/);
+
+  const ass = generateAss(
+    segs,
+    { presetId: preset.id, ...preset.config },
+    {
+      enabled: true,
+      text: 'Dokter Muda di Banyuwangi',
+      subtext: 'Kendala bahasa pasien',
+      yPercent: 24,
+      accentColor: '#FACC15',
+      fontSize: 52,
+    },
+    speakers,
+    trim,
+    1080,
+    1920,
+  );
+  assert.match(ass, /\[V4\+ Styles\]/);
+  assert.match(ass, /PlayResX: 1080/);
+  assert.match(ass, /PlayResY: 1920/);
+  assert.match(ass, /&H0015CCFA/);
+  assert.match(ass, /Dokter Muda di\\NBanyuwangi/);
+  assert.match(ass, /Dialogue: 1,/);
+});
+
+test('speaker helpers rename, recolor, add, and reassign segments safely on delete', () => {
+  const initial: SpeakerProfile[] = [
+    { id: 'host', name: 'Host', color: '#FACC15' },
+    { id: 'dokter', name: 'Dokter', color: '#38BDF8' },
+  ];
+  const segs: CaptionSegment[] = [
+    { id: '1', start: 0, end: 2, speakerId: 'host', text: 'Halo' },
+    { id: '2', start: 2, end: 4, speakerId: 'dokter', text: 'Hai' },
+  ];
+
+  const renamed = renameSpeaker(initial, 'dokter', 'dr. Budi');
+  assert.equal(renamed[1].name, 'dr. Budi');
+
+  const recolored = updateSpeakerColor(renamed, 'host', '#34D399');
+  assert.equal(recolored[0].color, '#34D399');
+
+  const added = addSpeaker(recolored, 'Co-host');
+  assert.equal(added.speakers.length, 3);
+  assert.equal(added.created.name, 'Co-host');
+
+  const afterRemove = removeSpeakerAndReassign(added.speakers, segs, 'dokter');
+  assert.equal(afterRemove.speakers.length, 2);
+  assert.equal(afterRemove.segments[1].speakerId, 'host');
+
+  // Never removes the last remaining speaker
+  const oneLeft = removeSpeakerAndReassign([initial[0]], segs, 'host');
+  assert.equal(oneLeft.speakers.length, 1);
+});
+
+test('only the currently spoken word is colored across chunk-pop, karaoke, and full-line ASS export', () => {
+  const segs: CaptionSegment[] = [
+    {
+      id: '1',
+      start: 0,
+      end: 4,
+      speakerId: 'host',
+      text: 'Aku nggak ngerti bahasane',
+      emphasisWords: ['bahasane'],
+      words: [
+        { text: 'Aku', start: 0, end: 0.9 },
+        { text: 'nggak', start: 1.0, end: 1.9 },
+        { text: 'ngerti', start: 2.0, end: 2.9 },
+        { text: 'bahasane', start: 3.0, end: 4.0 },
+      ],
+    },
+  ];
+
+  // Silence gap between words returns -1 (all words stay normal white)
+  const gapChunk = buildActiveCaptionChunk(segs[0], 0.95, 'chunk-pop', 4);
+  assert.ok(gapChunk);
+  assert.equal(gapChunk.activeWordIndex, -1);
+
+  const speakers: SpeakerProfile[] = [{ id: 'host', name: 'Host', color: '#FACC15' }];
+  const trim = { start: 0, end: 10, removeOutro: false, outroStart: 10 };
+  const hook = { enabled: false, text: '', subtext: '', yPercent: 22, accentColor: '#FACC15', fontSize: 50 };
+
+  for (const preset of [CAPTION_PRESETS[0], CAPTION_PRESETS[3], CAPTION_PRESETS[4]]) {
+    const ass = generateAss(
+      segs,
+      { presetId: preset.id, ...preset.config, wordsPerChunk: 4, uppercase: false },
+      hook,
+      speakers,
+      trim,
+      1080,
+      1920,
+    );
+    // No permanent karaoke fill tags
+    assert.doesNotMatch(ass, /\\kf\d+/);
+    const captionEvents = ass
+      .split('\n')
+      .filter((line) => line.startsWith('Dialogue: 1,') && line.includes(',Caption,'));
+    const highlightAss = hexToAssColor(preset.config.highlightColor, 1);
+
+    // Every single event colors at most ONE word (0 during gap, 1 when spoken)
+    for (const ev of captionEvents) {
+      const text = ev.split(',,')[1] || '';
+      const highlightMatches = text.split(`\\c${highlightAss}`).length - 1;
+      assert.ok(highlightMatches <= 1, `Expected <=1 highlighted word in ${preset.id}, got ${highlightMatches}: ${text}`);
+    }
+  }
+});
+

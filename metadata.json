@@ -1,0 +1,6 @@
+{
+  "name": "KlipTeks Studio",
+  "description": "Editor caption otomatis untuk video podcast dan Reels dengan gaya subtitle viral, sinkronisasi per kata, potong outro otomatis, dan ekspor MP4.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

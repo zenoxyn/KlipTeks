@@ -1,0 +1,421 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Merge,
+  Play,
+  Plus,
+  Search,
+  Split,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
+import type { CaptionSegment, SpeakerProfile } from '../types/caption';
+import {
+  findActiveSegment,
+  formatTimestamp,
+} from '../utils/captions';
+
+interface TranscriptPanelProps {
+  segments: CaptionSegment[];
+  speakers: SpeakerProfile[];
+  currentTime: number;
+  duration: number;
+  onSeek: (time: number) => void;
+  onUpdateSegment: (id: string, patch: Partial<CaptionSegment>) => void;
+  onSplitSegment: (id: string) => void;
+  onMergeWithNext: (id: string) => void;
+  onDeleteSegment: (id: string) => void;
+  onAddSegment: () => void;
+  onRenameSpeaker: (id: string, name: string) => void;
+  onUpdateSpeakerColor: (id: string, color: string) => void;
+  onAddSpeaker: () => void;
+  onDeleteSpeaker: (id: string) => void;
+}
+
+export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
+  segments,
+  speakers,
+  currentTime,
+  duration,
+  onSeek,
+  onUpdateSegment,
+  onSplitSegment,
+  onMergeWithNext,
+  onDeleteSegment,
+  onAddSegment,
+  onRenameSpeaker,
+  onUpdateSpeakerColor,
+  onAddSpeaker,
+  onDeleteSpeaker,
+}) => {
+  const [search, setSearch] = useState('');
+  const [speakerFilter, setSpeakerFilter] = useState('all');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [isEditingText, setIsEditingText] = useState(false);
+  const [showSpeakerManager, setShowSpeakerManager] = useState(false);
+  const activeRef = useRef<HTMLDivElement | null>(null);
+
+  const speakerMap = useMemo(
+    () => new Map(speakers.map((s) => [s.id, s])),
+    [speakers],
+  );
+
+  const activeSegment = useMemo(
+    () => findActiveSegment(segments, currentTime),
+    [segments, currentTime],
+  );
+
+  useEffect(() => {
+    if (isEditingText || !activeRef.current) return;
+    activeRef.current.scrollIntoView({
+      behavior: 'smooth',
+      block: 'nearest',
+    });
+  }, [activeSegment?.id, isEditingText]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return segments.filter((seg) => {
+      if (speakerFilter !== 'all' && seg.speakerId !== speakerFilter) return false;
+      if (q && !seg.text.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [segments, search, speakerFilter]);
+
+  return (
+    <aside
+      aria-label="Daftar transkrip dan edit caption"
+      className="flex flex-col h-full w-full bg-[#101216] lg:border-r border-[#20232A] overflow-hidden"
+    >
+      {/* Header & Search */}
+      <div className="p-4 border-b border-[#20232A] space-y-3 shrink-0">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-semibold text-[#F4F5F7]">Transkrip Caption</h2>
+            <p className="text-xs text-[#8B929E] tabular-nums mt-0.5">
+              {segments.length} baris · klik teks untuk edit
+            </p>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowSpeakerManager((v) => !v)}
+              aria-expanded={showSpeakerManager}
+              aria-controls="speaker-manager-panel"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15] ${
+                showSpeakerManager
+                  ? 'bg-[#FACC15] border-[#FACC15] text-[#0B0C0E] font-semibold'
+                  : 'bg-[#1B1F27] hover:bg-[#252A35] border-[#2B303C] text-[#D4D8DF]'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>Pembicara</span>
+            </button>
+            <button
+              type="button"
+              onClick={onAddSegment}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md bg-[#1B1F27] hover:bg-[#252A35] border border-[#2B303C] text-[#F4F5F7] transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15]"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Tambah</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Collapsible speaker rename & color manager */}
+        {showSpeakerManager && (
+          <div
+            id="speaker-manager-panel"
+            aria-label="Kelola nama dan warna pembicara"
+            className="rounded-lg bg-[#14171D] border border-[#262B35] p-3 space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[#F4F5F7]">
+                Atur Nama Pembicara
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowSpeakerManager(false)}
+                aria-label="Tutup panel pembicara"
+                className="p-0.5 rounded text-[#8B929E] hover:text-[#F4F5F7] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              {speakers.map((sp, idx) => (
+                <div key={sp.id} className="flex items-center gap-2">
+                  <label
+                    className="relative w-6 h-6 rounded-full border border-white/20 shrink-0 cursor-pointer overflow-hidden"
+                    style={{ backgroundColor: sp.color }}
+                    title={`Ganti warna ${sp.name || `Pembicara ${idx + 1}`}`}
+                  >
+                    <span className="sr-only">
+                      Warna pembicara {sp.name || idx + 1}
+                    </span>
+                    <input
+                      type="color"
+                      value={sp.color}
+                      onChange={(e) => onUpdateSpeakerColor(sp.id, e.target.value)}
+                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                    />
+                  </label>
+                  <input
+                    type="text"
+                    value={sp.name}
+                    onChange={(e) => onRenameSpeaker(sp.id, e.target.value)}
+                    placeholder={`Pembicara ${idx + 1}`}
+                    aria-label={`Nama pembicara ${idx + 1}`}
+                    className="flex-1 min-w-0 h-8 px-2.5 text-xs rounded-md bg-[#0E1014] border border-[#262B35] text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#FACC15]/70"
+                  />
+                  {speakers.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (speakerFilter === sp.id) setSpeakerFilter('all');
+                        onDeleteSpeaker(sp.id);
+                      }}
+                      title={`Hapus pembicara ${sp.name}`}
+                      aria-label={`Hapus pembicara ${sp.name || idx + 1}`}
+                      className="p-1.5 rounded hover:bg-red-950/60 text-[#8B929E] hover:text-red-400 shrink-0 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={onAddSpeaker}
+              className="w-full inline-flex items-center justify-center gap-1.5 h-8 px-3 text-xs font-medium rounded-md bg-[#1C212A] hover:bg-[#252B37] border border-[#2B313D] text-[#E5E7EB] transition-colors cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Tambah Pembicara</span>
+            </button>
+          </div>
+        )}
+
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1 min-w-0">
+            <Search className="w-3.5 h-3.5 text-[#6B7280] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Cari kata..."
+              aria-label="Cari teks caption"
+              className="w-full h-9 pl-8 pr-3 text-xs rounded-md bg-[#16191F] border border-[#262A33] text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#FACC15]/70"
+            />
+          </div>
+          <select
+            value={speakerFilter}
+            onChange={(e) => setSpeakerFilter(e.target.value)}
+            aria-label="Filter pembicara"
+            className="h-9 px-2.5 text-xs rounded-md bg-[#16191F] border border-[#262A33] text-[#D4D8DF] focus:outline-none focus:border-[#FACC15]/70 cursor-pointer max-w-[120px] truncate"
+          >
+            <option value="all">Semua</option>
+            {speakers.map((sp) => (
+              <option key={sp.id} value={sp.id}>
+                {sp.name || 'Tanpa nama'}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {/* Caption cue list */}
+      <div className="flex-1 overflow-y-auto divide-y divide-[#1C1F26]">
+        {filtered.length === 0 ? (
+          <div className="px-5 py-12 text-center space-y-2">
+            <p className="text-sm font-medium text-[#D4D8DF]">
+              Tidak ada baris yang cocok
+            </p>
+            <p className="text-xs text-[#8B929E]">
+              Ubah kata kunci pencarian atau filter pembicara.
+            </p>
+            {(search || speakerFilter !== 'all') && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setSpeakerFilter('all');
+                }}
+                className="mt-2 px-3 py-1.5 text-xs font-medium rounded-md bg-[#1E222B] hover:bg-[#282D38] text-[#F4F5F7] cursor-pointer"
+              >
+                Reset filter
+              </button>
+            )}
+          </div>
+        ) : (
+          filtered.map((seg) => {
+            const indexInAll = segments.findIndex((s) => s.id === seg.id);
+            const isActive = activeSegment?.id === seg.id;
+            const isSelected = selectedId === seg.id;
+            const speaker = speakerMap.get(seg.speakerId);
+            const canMergeNext = indexInAll >= 0 && indexInAll < segments.length - 1;
+            const wordTokens = seg.text.trim().split(/\s+/).filter(Boolean);
+
+            return (
+              <div
+                key={seg.id}
+                ref={isActive ? activeRef : undefined}
+                data-testid="transcript-row"
+                data-active={isActive ? 'true' : 'false'}
+                className={`px-4 py-3 transition-colors ${
+                  isActive
+                    ? 'bg-[#181B22]'
+                    : isSelected
+                    ? 'bg-[#14171D]'
+                    : 'hover:bg-[#14171D]/70'
+                }`}
+              >
+                {/* Meta row: unboxed typography with separator */}
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <div className="flex items-center gap-2 text-[11px] font-mono tabular-nums min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedId(seg.id);
+                        onSeek(seg.start);
+                      }}
+                      aria-label={`Putar mulai detik ${formatTimestamp(seg.start)}`}
+                      className={`inline-flex items-center gap-1 hover:text-[#FACC15] transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                        isActive ? 'text-[#FACC15]' : 'text-[#8B929E]'
+                      }`}
+                    >
+                      <Play className="w-2.5 h-2.5 fill-current" />
+                      <span>{formatTimestamp(seg.start)}</span>
+                    </button>
+                    <span className="text-[#4B5563]" aria-hidden="true">
+                      –
+                    </span>
+                    <span className="text-[#6B7280]">{formatTimestamp(seg.end)}</span>
+                    <span className="text-[#374151]" aria-hidden="true">
+                      ·
+                    </span>
+                    <select
+                      value={seg.speakerId}
+                      onChange={(e) =>
+                        onUpdateSegment(seg.id, { speakerId: e.target.value })
+                      }
+                      aria-label={`Pembicara baris ${indexInAll + 1}`}
+                      className="bg-transparent text-[11px] font-sans font-medium focus:outline-none cursor-pointer"
+                      style={{ color: speaker?.color || '#D4D8DF' }}
+                    >
+                      {speakers.map((sp) => (
+                        <option
+                          key={sp.id}
+                          value={sp.id}
+                          className="bg-[#16191F] text-[#F4F5F7]"
+                        >
+                          {sp.name || 'Tanpa nama'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Inline editable text */}
+                <textarea
+                  rows={2}
+                  value={seg.text}
+                  onFocus={() => {
+                    setSelectedId(seg.id);
+                    setIsEditingText(true);
+                  }}
+                  onBlur={() => setIsEditingText(false)}
+                  onChange={(e) => onUpdateSegment(seg.id, { text: e.target.value })}
+                  aria-label={`Teks caption baris ${indexInAll + 1}`}
+                  className={`w-full resize-none bg-transparent text-[13.5px] leading-snug rounded px-1.5 py-1 -mx-1.5 border border-transparent focus:border-[#FACC15]/50 focus:bg-[#0E1014] focus:outline-none transition-colors ${
+                    isActive ? 'text-[#FFFFFF] font-medium' : 'text-[#D4D8DF]'
+                  }`}
+                />
+
+                {/* Expanded tools for active / selected segment */}
+                {(isSelected || isActive) && (
+                  <div className="mt-2 pt-2 border-t border-[#222630] space-y-2">
+                    {/* Timing + Split/Merge/Delete */}
+                    <div className="flex items-center justify-between gap-2 text-[11px]">
+                      <div className="flex items-center gap-1.5 font-mono tabular-nums text-[#8B929E]">
+                        <label className="sr-only" htmlFor={`start-${seg.id}`}>
+                          Waktu mulai baris {indexInAll + 1}
+                        </label>
+                        <input
+                          id={`start-${seg.id}`}
+                          type="number"
+                          step="0.1"
+                          min={0}
+                          max={Math.max(0, seg.end - 0.2)}
+                          value={seg.start}
+                          onChange={(e) => {
+                            const val = Math.max(0, Math.min(duration, Number(e.target.value) || 0));
+                            onUpdateSegment(seg.id, {
+                              start: Number(Math.min(val, seg.end - 0.2).toFixed(2)),
+                            });
+                          }}
+                          className="w-14 bg-[#16191F] border border-[#262A33] rounded px-1.5 py-0.5 text-[#D4D8DF] focus:outline-none focus:border-[#FACC15]/60"
+                        />
+                        <span>→</span>
+                        <label className="sr-only" htmlFor={`end-${seg.id}`}>
+                          Waktu selesai baris {indexInAll + 1}
+                        </label>
+                        <input
+                          id={`end-${seg.id}`}
+                          type="number"
+                          step="0.1"
+                          min={seg.start + 0.2}
+                          max={duration}
+                          value={seg.end}
+                          onChange={(e) => {
+                            const val = Math.max(seg.start + 0.2, Math.min(duration, Number(e.target.value) || seg.end));
+                            onUpdateSegment(seg.id, { end: Number(val.toFixed(2)) });
+                          }}
+                          className="w-14 bg-[#16191F] border border-[#262A33] rounded px-1.5 py-0.5 text-[#D4D8DF] focus:outline-none focus:border-[#FACC15]/60"
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => onSplitSegment(seg.id)}
+                          disabled={wordTokens.length < 2}
+                          title="Bagi baris jadi dua"
+                          aria-label={`Bagi baris ${indexInAll + 1}`}
+                          className="p-1.5 rounded hover:bg-[#232833] text-[#8B929E] hover:text-[#F4F5F7] disabled:opacity-35 cursor-pointer"
+                        >
+                          <Split className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onMergeWithNext(seg.id)}
+                          disabled={!canMergeNext}
+                          title="Gabung dengan baris berikutnya"
+                          aria-label={`Gabung baris ${indexInAll + 1} ke bawah`}
+                          className="p-1.5 rounded hover:bg-[#232833] text-[#8B929E] hover:text-[#F4F5F7] disabled:opacity-35 cursor-pointer"
+                        >
+                          <Merge className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteSegment(seg.id)}
+                          title="Hapus baris"
+                          aria-label={`Hapus baris ${indexInAll + 1}`}
+                          className="p-1.5 rounded hover:bg-red-950/60 text-[#8B929E] hover:text-red-400 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })
+        )}
+      </div>
+    </aside>
+  );
+};
