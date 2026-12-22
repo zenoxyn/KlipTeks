@@ -305,7 +305,10 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               )}
 
               <div
-                className={`inline-flex flex-wrap items-center justify-center gap-x-[0.3em] gap-y-[0.08em] leading-[1.18] ${
+                key={`${activeSegment.id}-${activeChunk.chunkIndex}`}
+                className={`inline-flex flex-wrap items-center justify-center gap-x-[0.34em] gap-y-[0.1em] leading-[1.18] ${
+                  styleConfig.displayMode === 'chunk-pop' ? 'kt-chunk-pop' : ''
+                } ${
                   styleConfig.uppercase ? 'uppercase tracking-[0.015em]' : ''
                 } ${styleConfig.boxBackground ? 'rounded-md px-[0.42em] py-[0.2em]' : ''}`}
                 style={{
@@ -327,21 +330,27 @@ export const VideoStage: React.FC<VideoStageProps> = ({
 
                   const shouldPop =
                     isActive && styleConfig.displayMode !== 'full-line' && styleConfig.popScale > 1;
+                  const popPadEm = shouldPop
+                    ? Number(((styleConfig.popScale - 1) * 0.5 * Math.max(1.5, word.text.length * 0.48)).toFixed(3))
+                    : 0;
 
                   return (
                     <span
-                      key={`${activeSegment.id}-${activeChunk.chunkIndex}-${idx}`}
-                      className="inline-block transition-transform duration-75"
-                      style={{
-                        color,
-                        transform: shouldPop ? `scale(${styleConfig.popScale})` : 'scale(1)',
-                        marginInline: shouldPop ? '0.07em' : undefined,
-                        WebkitTextStroke:
-                          !styleConfig.boxBackground && outlinePx > 0.4
-                            ? `${Math.min(1.6, outlinePx * 0.25)}px ${styleConfig.outlineColor}`
-                            : undefined,
-                        paintOrder: 'stroke fill',
-                      }}
+                      key={`${activeSegment.id}-${activeChunk.chunkIndex}-${idx}-${shouldPop ? 'pop' : 'static'}`}
+                      className={`inline-block ${shouldPop ? 'kt-word-pop' : ''}`}
+                      style={
+                        {
+                          color,
+                          '--kt-pop-scale': `${styleConfig.popScale}`,
+                          transform: shouldPop ? `scale(${styleConfig.popScale})` : 'scale(1)',
+                          marginInline: popPadEm > 0 ? `${popPadEm}em` : undefined,
+                          WebkitTextStroke:
+                            !styleConfig.boxBackground && outlinePx > 0.3
+                              ? `${Math.min(2.6, outlinePx * 0.58)}px ${styleConfig.outlineColor}`
+                              : undefined,
+                          paintOrder: 'stroke fill',
+                        } as React.CSSProperties
+                      }
                     >
                       {word.text}
                     </span>

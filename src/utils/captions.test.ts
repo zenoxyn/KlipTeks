@@ -7,10 +7,12 @@ import {
   formatAssTime,
   formatSrtTime,
   formatTimestamp,
+  formatTranscriptText,
   generateAss,
   generateSrt,
   hexToAssColor,
   mergeSegments,
+  parsePastedTranscript,
   removeSpeakerAndReassign,
   renameSpeaker,
   splitSegment,
@@ -127,7 +129,7 @@ test('generateSrt and generateAss produce valid subtitle payloads with colors an
   const speakers: SpeakerProfile[] = [
     { id: 'host', name: 'Host', color: '#FACC15' },
   ];
-  const preset = CAPTION_PRESETS[0];
+  const preset = CAPTION_PRESETS.find((p) => p.id === 'viral-kuning')!;
   const trim = { start: 0, end: 69.45, removeOutro: true, outroStart: 69.52 };
 
   const srt = generateSrt(segs, trim);
@@ -214,7 +216,11 @@ test('only the currently spoken word is colored across chunk-pop, karaoke, and f
   const trim = { start: 0, end: 10, removeOutro: false, outroStart: 10 };
   const hook = { enabled: false, text: '', subtext: '', yPercent: 22, accentColor: '#FACC15', fontSize: 50 };
 
-  for (const preset of [CAPTION_PRESETS[0], CAPTION_PRESETS[3], CAPTION_PRESETS[4]]) {
+  const popupPreset = CAPTION_PRESETS.find((p) => p.id === 'popup-biru')!;
+  const karaokePreset = CAPTION_PRESETS.find((p) => p.id === 'karaoke-hijau')!;
+  const minimalPreset = CAPTION_PRESETS.find((p) => p.id === 'minimal-sinema')!;
+
+  for (const preset of [popupPreset, karaokePreset, minimalPreset]) {
     const ass = generateAss(
       segs,
       { presetId: preset.id, ...preset.config, wordsPerChunk: 4, uppercase: false },
@@ -238,5 +244,125 @@ test('only the currently spoken word is colored across chunk-pop, karaoke, and f
       assert.ok(highlightMatches <= 1, `Expected <=1 highlighted word in ${preset.id}, got ${highlightMatches}: ${text}`);
     }
   }
+});
+
+test('popup-biru preset pops whole chunk on entry and only changes active word color to blue without per-word zoom', () => {
+  const popupPreset = CAPTION_PRESETS.find((p) => p.id === 'popup-biru');
+  assert.ok(popupPreset);
+  assert.equal(popupPreset.config.highlightColor, '#3B82F6');
+  assert.equal(popupPreset.config.uppercase, false);
+  assert.equal(popupPreset.config.showSpeakerLabel, false);
+  assert.equal(popupPreset.config.boxBackground, false);
+  assert.equal(popupPreset.config.yPercent, 71);
+  assert.equal(popupPreset.config.popScale, 1.0);
+
+  const segs: CaptionSegment[] = [
+    {
+      id: '1',
+      start: 0,
+      end: 3,
+      speakerId: 'host',
+      text: 'Apakah suka keluar',
+      words: [
+        { text: 'Apakah', start: 0, end: 1.0 },
+        { text: 'suka', start: 1.0, end: 2.0 },
+        { text: 'keluar', start: 2.0, end: 3.0 },
+      ],
+    },
+  ];
+  const speakers: SpeakerProfile[] = [{ id: 'host', name: 'Host', color: '#FACC15' }];
+  const trim = { start: 0, end: 10, removeOutro: false, outroStart: 10 };
+  const hook = { enabled: false, text: '', subtext: '', yPercent: 22, accentColor: '#FACC15', fontSize: 50 };
+
+  const ass = generateAss(
+    segs,
+    { presetId: popupPreset.id, ...popupPreset.config },
+    hook,
+    speakers,
+    trim,
+    1080,
+    1920,
+  );
+  const events = ass
+    .split('\n')
+    .filter((line) => line.startsWith('Dialogue: 1,') && line.includes(',Caption,'));
+  assert.equal(events.length, 3);
+  // First event pops the whole chunk in on entry
+  assert.match(events[0], /\\pos\(540,1363\)\\fscx86\\fscy86\\t\(0,70,\\fscx104\\fscy104\)\\t\(70,120,\\fscx100\\fscy100\)/);
+  // Active word only changes color (#3B82F6 -> &H00F6823B), no per-word scale
+  assert.match(events[0], /\{\\c&H00F6823B\}Apakah\{\\c&H00FFFFFF\}/);
+  assert.doesNotMatch(events[0], /\\fscx114/);
+  // Subsequent words stay steady at 100% and only swap color
+  assert.doesNotMatch(events[1], /\\fscx/);
+  assert.match(events[1], /\{\\c&H00F6823B\}suka\{\\c&H00FFFFFF\}/);
+  assert.doesNotMatch(events[2], /\\fscx/);
+  assert.match(events[2], /\{\\c&H00F6823B\}keluar\{\\c&H00FFFFFF\}/);
+  assert.doesNotMatch(ass, /,Speaker,/);
+});
+
+test('formatTranscriptText formats plain, speaker-labeled, and timestamped transcripts cleanly', () => {
+  const speakers: SpeakerProfile[] = [
+    { id: 'host', name: 'Host', color: '#FACC15' },
+    { id: 'dokter', name: 'dr. Budi', color: '#38BDF8' },
+  ];
+  const segs: CaptionSegment[] = [
+    { id: '1', start: 0, end: 2.5, speakerId: 'host', text: 'Halo dok gimana kabarnya?' },
+    { id: '2', start: 2.5, end: 5.0, speakerId: 'dokter', text: 'Alhamdulillah sehat mas.' },
+  ];
+
+  assert.equal(
+    formatTranscriptText(segs, speakers),
+    'Halo dok gimana kabarnya?\nAlhamdulillah sehat mas.',
+  );
+  assert.equal(
+    formatTranscriptText(segs, speakers, { includeSpeakers: true }),
+    'Host: Halo dok gimana kabarnya?\ndr. Budi: Alhamdulillah sehat mas.',
+  );
+  assert.equal(
+    formatTranscriptText(segs, speakers, { includeTimestamps: true, includeSpeakers: true }),
+    '[0:00.0] Host: Halo dok gimana kabarnya?\n[0:02.5] dr. Budi: Alhamdulillah sehat mas.',
+  );
+});
+
+test('parsePastedTranscript handles plain lines, SRT blocks, and timestamped speaker lines', () => {
+  const speakers: SpeakerProfile[] = [{ id: 'host', name: 'Host', color: '#FACC15' }];
+
+  const plainRes = parsePastedTranscript(
+    'Kalimat pertama pendek\nKalimat kedua jauh lebih panjang biar durasinya proporsional',
+    20,
+    speakers,
+  );
+  assert.equal(plainRes.segments.length, 2);
+  assert.equal(plainRes.segments[0].start, 0);
+  assert.equal(plainRes.segments[1].end, 20);
+  assert.ok(
+    plainRes.segments[1].end - plainRes.segments[1].start >
+      plainRes.segments[0].end - plainRes.segments[0].start,
+  );
+
+  const tsRes = parsePastedTranscript(
+    '[0:00.0] Host: Mulai podcast\n[0:04.5] Guest: Siap lanjut cerita',
+    30,
+    speakers,
+  );
+  assert.equal(tsRes.segments.length, 2);
+  assert.equal(tsRes.speakers.length, 2);
+  assert.equal(tsRes.speakers[1].name, 'Guest');
+  assert.equal(tsRes.segments[0].start, 0);
+  assert.equal(tsRes.segments[0].end, 4.5);
+  assert.equal(tsRes.segments[1].start, 4.5);
+  assert.equal(tsRes.segments[1].speakerId, tsRes.speakers[1].id);
+
+  const srtRes = parsePastedTranscript(
+    '1\n00:00:01,000 --> 00:00:03,500\nHost: Tes SRT pertama\n\n2\n00:00:04,000 --> 00:00:06,200\nBaris kedua SRT',
+    30,
+    speakers,
+  );
+  assert.equal(srtRes.segments.length, 2);
+  assert.equal(srtRes.segments[0].start, 1);
+  assert.equal(srtRes.segments[0].end, 3.5);
+  assert.equal(srtRes.segments[0].text, 'Tes SRT pertama');
+  assert.equal(srtRes.segments[1].start, 4);
+  assert.equal(srtRes.segments[1].end, 6.2);
 });
 

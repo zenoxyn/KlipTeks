@@ -522,7 +522,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             );
             if (ci === activeIdx) {
               if (usePopScale) {
-                return `{\\c${highlightAss}\\fscx${popPct}\\fscy${popPct}}${label}{\\c${primaryAss}\\fscx100\\fscy100}`;
+                return `{\\c${highlightAss}\\fscx92\\fscy92\\t(0,85,\\fscx${popPct}\\fscy${popPct})}${label}{\\c${primaryAss}\\fscx100\\fscy100}`;
               }
               return `{\\c${highlightAss}}${label}{\\c${primaryAss}}`;
             }
@@ -536,8 +536,12 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         const wStart = w.start;
         const nextStart = wi < chunk.length - 1 ? chunk[wi + 1].start : w.end;
         const wEnd = Math.max(wStart + 0.02, Math.min(w.end, wi < chunk.length - 1 ? Math.max(wStart + 0.02, nextStart) : w.end));
+        const chunkEnterTag =
+          style.displayMode === 'chunk-pop' && !usePopScale && wi === 0
+            ? '\\fscx86\\fscy86\\t(0,70,\\fscx104\\fscy104)\\t(70,120,\\fscx100\\fscy100)'
+            : '';
         lines.push(
-          `Dialogue: 1,${formatAssTime(wStart)},${formatAssTime(wEnd)},Caption,,0,0,0,,{\\an5\\pos(${centerX},${captionY})}${formatChunkText(wi)}`,
+          `Dialogue: 1,${formatAssTime(wStart)},${formatAssTime(wEnd)},Caption,,0,0,0,,{\\an5\\pos(${centerX},${captionY})${chunkEnterTag}}${formatChunkText(wi)}`,
         );
         if (wi < chunk.length - 1 && nextStart - wEnd >= 0.02) {
           lines.push(
@@ -617,4 +621,257 @@ export function recalculateAllWords(segments: CaptionSegment[]): CaptionSegment[
     ...seg,
     words: tokenizeWords(seg.text, seg.start, seg.end),
   }));
+}
+
+export interface FormatTranscriptOptions {
+  includeTimestamps?: boolean;
+  includeSpeakers?: boolean;
+}
+
+export function formatTranscriptText(
+  segments: CaptionSegment[],
+  speakers: SpeakerProfile[],
+  options: FormatTranscriptOptions = {},
+): string {
+  const { includeTimestamps = false, includeSpeakers = false } = options;
+  const speakerMap = new Map(speakers.map((s) => [s.id, s]));
+
+  return segments
+    .map((seg) => {
+      const text = seg.text.trim();
+      if (!text) return '';
+      const parts: string[] = [];
+      if (includeTimestamps) {
+        parts.push(`[${formatTimestamp(seg.start)}]`);
+      }
+      if (includeSpeakers) {
+        const spkName = speakerMap.get(seg.speakerId)?.name.trim();
+        if (spkName) {
+          parts.push(`${spkName}:`);
+        }
+      }
+      parts.push(text);
+      return parts.join(' ');
+    })
+    .filter(Boolean)
+    .join('\n');
+}
+
+function parseTimecodeToSeconds(raw: string): number | null {
+  const cleaned = raw.trim().replace(',', '.');
+  const parts = cleaned.split(':').map((p) => Number(p));
+  if (parts.some((n) => !Number.isFinite(n) || n < 0)) return null;
+  if (parts.length === 2) {
+    return parts[0] * 60 + parts[1];
+  }
+  if (parts.length === 3) {
+    return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  }
+  return null;
+}
+
+export interface ParsedTranscriptResult {
+  segments: CaptionSegment[];
+  speakers: SpeakerProfile[];
+}
+
+export function parsePastedTranscript(
+  rawText: string,
+  duration: number,
+  existingSpeakers: SpeakerProfile[],
+  startOffset = 0,
+): ParsedTranscriptResult {
+  const baseSpeakers = normalizeSpeakers(existingSpeakers);
+  const nextSpeakers: SpeakerProfile[] = [...baseSpeakers];
+  const findOrCreateSpeaker = (rawName: string): string => {
+    const cleanName = rawName.trim();
+    if (!cleanName) return nextSpeakers[0].id;
+    const match = nextSpeakers.find(
+      (s) => s.name.trim().toLowerCase() === cleanName.toLowerCase(),
+    );
+    if (match) return match.id;
+    const created: SpeakerProfile = {
+      id: `spk-${Date.now()}-${nextSpeakers.length + 1}`,
+      name: cleanName,
+      color: SPEAKER_PALETTE[nextSpeakers.length % SPEAKER_PALETTE.length],
+    };
+    nextSpeakers.push(created);
+    return created.id;
+  };
+
+  const normalized = rawText.replace(/\r\n/g, '\n').trim();
+  if (!normalized) {
+    return { segments: [], speakers: baseSpeakers };
+  }
+
+  const maxDuration = Math.max(2, Number.isFinite(duration) ? duration : 60);
+  const safeStartOffset = clamp(startOffset, 0, maxDuration);
+
+  // 1) Detect SRT subtitle blocks first (contains "-->")
+  if (/-->/.test(normalized)) {
+    const blocks = normalized.split(/\n{2,}/);
+    const srtSegments: CaptionSegment[] = [];
+    for (let i = 0; i < blocks.length; i++) {
+      const lines = blocks[i]
+        .split('\n')
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (lines.length < 2) continue;
+      const timeIdx = lines.findIndex((l) => l.includes('-->'));
+      if (timeIdx === -1) continue;
+      const [rawStart, rawEnd] = lines[timeIdx].split('-->').map((s) => s.trim());
+      const startSec = parseTimecodeToSeconds(rawStart);
+      const endSec = parseTimecodeToSeconds(rawEnd.split(/\s+/)[0] || '');
+      if (startSec === null || endSec === null) continue;
+      const bodyRaw = lines.slice(timeIdx + 1).join(' ').trim();
+      if (!bodyRaw) continue;
+
+      let speakerId = nextSpeakers[0].id;
+      let text = bodyRaw;
+      const spkMatch = bodyRaw.match(/^([A-Za-z0-9.\s\-_]{1,28}):\s+(.+)$/);
+      if (spkMatch && !/^https?$/i.test(spkMatch[1].trim())) {
+        speakerId = findOrCreateSpeaker(spkMatch[1]);
+        text = spkMatch[2].trim();
+      }
+      const start = Number((safeStartOffset + startSec).toFixed(2));
+      const end = Number(Math.max(start + 0.3, safeStartOffset + endSec).toFixed(2));
+      srtSegments.push({
+        id: `seg-paste-${Date.now()}-${i}`,
+        start,
+        end,
+        speakerId,
+        text,
+        emphasisWords: [],
+        words: tokenizeWords(text, start, end),
+      });
+    }
+    if (srtSegments.length > 0) {
+      return { segments: srtSegments, speakers: nextSpeakers };
+    }
+  }
+
+  // 2) Line-by-line parser: supports "[0:00] Host: teks", "0:00 - 0:04 teks", "Host: teks", and plain lines
+  const rawLines = normalized
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  interface DraftLine {
+    text: string;
+    speakerId: string;
+    explicitStart: number | null;
+    explicitEnd: number | null;
+  }
+
+  const drafts: DraftLine[] = [];
+  for (const line of rawLines) {
+    let rest = line;
+    let explicitStart: number | null = null;
+    let explicitEnd: number | null = null;
+
+    const rangeMatch = rest.match(
+      /^\[?(\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?)\]?\s*(?:-|–|—)\s*\[?(\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?)\]?\s+(.*)$/,
+    );
+    if (rangeMatch) {
+      explicitStart = parseTimecodeToSeconds(rangeMatch[1]);
+      explicitEnd = parseTimecodeToSeconds(rangeMatch[2]);
+      rest = rangeMatch[3].trim();
+    } else {
+      const singleMatch = rest.match(
+        /^\[?(\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?)\]?\s+(.*)$/,
+      );
+      if (singleMatch) {
+        explicitStart = parseTimecodeToSeconds(singleMatch[1]);
+        rest = singleMatch[2].trim();
+      }
+    }
+
+    if (!rest) continue;
+
+    let speakerId = nextSpeakers[0].id;
+    const spkMatch = rest.match(/^([A-Za-z0-9.\s\-_]{1,28}):\s+(.+)$/);
+    if (spkMatch && !/^https?$/i.test(spkMatch[1].trim())) {
+      speakerId = findOrCreateSpeaker(spkMatch[1]);
+      rest = spkMatch[2].trim();
+    }
+
+    if (!rest) continue;
+    drafts.push({ text: rest, speakerId, explicitStart, explicitEnd });
+  }
+
+  if (drafts.length === 0) {
+    return { segments: [], speakers: nextSpeakers };
+  }
+
+  const hasExplicitTimes = drafts.some((d) => d.explicitStart !== null);
+  const segments: CaptionSegment[] = [];
+
+  if (hasExplicitTimes) {
+    let cursor = safeStartOffset;
+    for (let i = 0; i < drafts.length; i++) {
+      const d = drafts[i];
+      const start =
+        d.explicitStart !== null
+          ? Number(Math.max(0, safeStartOffset + d.explicitStart).toFixed(2))
+          : Number(cursor.toFixed(2));
+      let end: number;
+      if (d.explicitEnd !== null && safeStartOffset + d.explicitEnd > start + 0.2) {
+        end = Number((safeStartOffset + d.explicitEnd).toFixed(2));
+      } else {
+        const nextExplicit = drafts
+          .slice(i + 1)
+          .find((nd) => nd.explicitStart !== null);
+        if (nextExplicit && safeStartOffset + nextExplicit.explicitStart! > start + 0.3) {
+          end = Number((safeStartOffset + nextExplicit.explicitStart!).toFixed(2));
+        } else {
+          const estDur = clamp(d.text.split(/\s+/).length * 0.42, 1.2, 5.0);
+          end = Number(Math.min(Math.max(maxDuration, start + estDur), start + estDur).toFixed(2));
+        }
+      }
+      cursor = end;
+      segments.push({
+        id: `seg-paste-${Date.now()}-${i}`,
+        start,
+        end,
+        speakerId: d.speakerId,
+        text: d.text,
+        emphasisWords: [],
+        words: tokenizeWords(d.text, start, end),
+      });
+    }
+    return { segments, speakers: nextSpeakers };
+  }
+
+  // Distribute plain lines proportionally across available video duration
+  const spanStart = safeStartOffset;
+  const remainingSpan = maxDuration - spanStart;
+  const totalSpan =
+    remainingSpan >= drafts.length * 0.8
+      ? remainingSpan
+      : Math.max(drafts.length * 2.2, remainingSpan);
+  const weights = drafts.map((d) => Math.max(4, d.text.replace(/\s+/g, '').length));
+  const totalWeight = weights.reduce((acc, w) => acc + w, 0);
+  let cursor = spanStart;
+
+  for (let i = 0; i < drafts.length; i++) {
+    const d = drafts[i];
+    const slice = (weights[i] / totalWeight) * totalSpan;
+    const start = Number(cursor.toFixed(2));
+    const end =
+      i === drafts.length - 1
+        ? Number(Math.max(start + 0.4, spanStart + totalSpan).toFixed(2))
+        : Number(Math.max(start + 0.4, cursor + slice).toFixed(2));
+    cursor = end;
+    segments.push({
+      id: `seg-paste-${Date.now()}-${i}`,
+      start,
+      end,
+      speakerId: d.speakerId,
+      text: d.text,
+      emphasisWords: [],
+      words: tokenizeWords(d.text, start, end),
+    });
+  }
+
+  return { segments, speakers: nextSpeakers };
 }

@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Check,
+  ClipboardPaste,
+  Copy,
   Merge,
   Play,
   Plus,
@@ -13,6 +16,8 @@ import type { CaptionSegment, SpeakerProfile } from '../types/caption';
 import {
   findActiveSegment,
   formatTimestamp,
+  formatTranscriptText,
+  parsePastedTranscript,
 } from '../utils/captions';
 
 interface TranscriptPanelProps {
@@ -30,6 +35,7 @@ interface TranscriptPanelProps {
   onUpdateSpeakerColor: (id: string, color: string) => void;
   onAddSpeaker: () => void;
   onDeleteSpeaker: (id: string) => void;
+  onApplyTranscript: (rawText: string, mode: 'replace' | 'append') => void;
 }
 
 export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
@@ -47,13 +53,82 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   onUpdateSpeakerColor,
   onAddSpeaker,
   onDeleteSpeaker,
+  onApplyTranscript,
 }) => {
   const [search, setSearch] = useState('');
   const [speakerFilter, setSpeakerFilter] = useState('all');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [isEditingText, setIsEditingText] = useState(false);
   const [showSpeakerManager, setShowSpeakerManager] = useState(false);
+  const [showCopasPanel, setShowCopasPanel] = useState(false);
+  const [copasTab, setCopasTab] = useState<'salin' | 'tempel'>('salin');
+  const [includeTimestamps, setIncludeTimestamps] = useState(false);
+  const [includeSpeakers, setIncludeSpeakers] = useState(false);
+  const [pasteText, setPasteText] = useState('');
+  const [pasteMode, setPasteMode] = useState<'replace' | 'append'>('replace');
+  const [copyFeedback, setCopyFeedback] = useState(false);
   const activeRef = useRef<HTMLDivElement | null>(null);
+  const copyFeedbackTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyFeedbackTimer.current !== null) {
+        window.clearTimeout(copyFeedbackTimer.current);
+      }
+    };
+  }, []);
+
+  const copyTextValue = useMemo(
+    () =>
+      formatTranscriptText(segments, speakers, {
+        includeTimestamps,
+        includeSpeakers,
+      }),
+    [segments, speakers, includeTimestamps, includeSpeakers],
+  );
+
+  const parsedPreviewCount = useMemo(() => {
+    if (!pasteText.trim()) return 0;
+    return parsePastedTranscript(pasteText, duration, speakers).segments.length;
+  }, [pasteText, duration, speakers]);
+
+  const handleCopyToClipboard = async (text: string) => {
+    if (!text) return;
+    let copied = false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.left = '-9999px';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        copied = document.execCommand('copy');
+        ta.remove();
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
+      setCopyFeedback(true);
+      if (copyFeedbackTimer.current !== null) {
+        window.clearTimeout(copyFeedbackTimer.current);
+      }
+      copyFeedbackTimer.current = window.setTimeout(() => {
+        setCopyFeedback(false);
+      }, 2000);
+    }
+  };
 
   const speakerMap = useMemo(
     () => new Map(speakers.map((s) => [s.id, s])),
@@ -99,7 +174,10 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => setShowSpeakerManager((v) => !v)}
+              onClick={() => {
+                if (!showSpeakerManager) setShowCopasPanel(false);
+                setShowSpeakerManager((v) => !v);
+              }}
               aria-expanded={showSpeakerManager}
               aria-controls="speaker-manager-panel"
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15] ${
@@ -224,6 +302,206 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
             ))}
           </select>
         </div>
+
+        {/* Compact Copy / Paste Transcript Strip */}
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => handleCopyToClipboard(copyTextValue)}
+            disabled={segments.length === 0}
+            className={`flex-1 inline-flex items-center justify-center gap-1.5 h-8 px-2.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15] ${
+              copyFeedback
+                ? 'bg-emerald-950/60 border-emerald-500/60 text-emerald-300'
+                : 'bg-[#16191F] hover:bg-[#1F242E] border-[#262A33] text-[#D4D8DF]'
+            }`}
+          >
+            {copyFeedback ? (
+              <>
+                <Check className="w-3.5 h-3.5" />
+                <span>Tersalin!</span>
+              </>
+            ) : (
+              <>
+                <Copy className="w-3.5 h-3.5" />
+                <span>Salin Teks</span>
+              </>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (!showCopasPanel) {
+                setShowSpeakerManager(false);
+                setCopasTab('tempel');
+              }
+              setShowCopasPanel((v) => !v);
+            }}
+            aria-expanded={showCopasPanel}
+            aria-controls="copas-transcript-panel"
+            className={`flex-1 inline-flex items-center justify-center gap-1.5 h-8 px-2.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15] ${
+              showCopasPanel
+                ? 'bg-[#FACC15] border-[#FACC15] text-[#0B0C0E] font-semibold'
+                : 'bg-[#16191F] hover:bg-[#1F242E] border-[#262A33] text-[#D4D8DF]'
+            }`}
+          >
+            <ClipboardPaste className="w-3.5 h-3.5" />
+            <span>Copas Transkrip</span>
+          </button>
+        </div>
+
+        {/* Collapsible Copy / Paste Transcript Drawer */}
+        {showCopasPanel && (
+          <div
+            id="copas-transcript-panel"
+            aria-label="Salin atau tempel teks transkrip caption"
+            className="rounded-lg bg-[#14171D] border border-[#262B35] p-3 space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex rounded-md bg-[#0E1014] border border-[#222630] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setCopasTab('salin')}
+                  className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer ${
+                    copasTab === 'salin'
+                      ? 'bg-[#252A34] text-[#F4F5F7]'
+                      : 'text-[#8B929E] hover:text-[#D4D8DF]'
+                  }`}
+                >
+                  Salin
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCopasTab('tempel')}
+                  className={`px-2.5 py-1 text-[11px] font-medium rounded transition-colors cursor-pointer ${
+                    copasTab === 'tempel'
+                      ? 'bg-[#252A34] text-[#F4F5F7]'
+                      : 'text-[#8B929E] hover:text-[#D4D8DF]'
+                  }`}
+                >
+                  Tempel
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCopasPanel(false)}
+                aria-label="Tutup panel copas transkrip"
+                className="p-0.5 rounded text-[#8B929E] hover:text-[#F4F5F7] cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {copasTab === 'salin' ? (
+              <div className="space-y-2">
+                <div className="flex items-center gap-4 text-[11px] text-[#C5CBD6]">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeTimestamps}
+                      onChange={(e) => setIncludeTimestamps(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-[#FACC15] cursor-pointer"
+                    />
+                    <span>Sertakan waktu</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={includeSpeakers}
+                      onChange={(e) => setIncludeSpeakers(e.target.checked)}
+                      className="w-3.5 h-3.5 accent-[#FACC15] cursor-pointer"
+                    />
+                    <span>Pembicara</span>
+                  </label>
+                </div>
+
+                <textarea
+                  readOnly
+                  rows={5}
+                  value={copyTextValue}
+                  onFocus={(e) => e.currentTarget.select()}
+                  aria-label="Pratinjau teks transkrip siap salin"
+                  className="w-full resize-none rounded-md bg-[#0E1014] border border-[#262B35] px-2.5 py-2 text-xs leading-relaxed text-[#E5E7EB] focus:outline-none focus:border-[#FACC15]/70"
+                />
+
+                <button
+                  type="button"
+                  onClick={() => handleCopyToClipboard(copyTextValue)}
+                  disabled={!copyTextValue}
+                  className={`w-full inline-flex items-center justify-center gap-1.5 h-8 px-3 text-xs font-semibold rounded-md transition-colors cursor-pointer disabled:opacity-40 ${
+                    copyFeedback
+                      ? 'bg-emerald-500 text-[#0B0C0E]'
+                      : 'bg-[#FACC15] hover:bg-[#FDE047] text-[#0B0C0E]'
+                  }`}
+                >
+                  {copyFeedback ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Berhasil Disalin!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Salin ke Clipboard</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <textarea
+                  rows={5}
+                  value={pasteText}
+                  onChange={(e) => setPasteText(e.target.value)}
+                  placeholder={'Tempel teks per baris, format SRT, atau:\n[0:00.0] Host: Halo semuanya!\n[0:03.2] Guest: Hai, apa kabar?'}
+                  aria-label="Tempel transkrip caption di sini"
+                  className="w-full resize-none rounded-md bg-[#0E1014] border border-[#262B35] px-2.5 py-2 text-xs leading-relaxed text-[#F4F5F7] placeholder:text-[#6B7280] focus:outline-none focus:border-[#FACC15]/70"
+                />
+
+                <div className="flex items-center justify-between gap-2 text-[11px]">
+                  <div className="flex items-center gap-3 text-[#C5CBD6]">
+                    <label className="inline-flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="paste-mode"
+                        checked={pasteMode === 'replace'}
+                        onChange={() => setPasteMode('replace')}
+                        className="accent-[#FACC15] cursor-pointer"
+                      />
+                      <span>Ganti semua</span>
+                    </label>
+                    <label className="inline-flex items-center gap-1 cursor-pointer">
+                      <input
+                        type="radio"
+                        name="paste-mode"
+                        checked={pasteMode === 'append'}
+                        onChange={() => setPasteMode('append')}
+                        className="accent-[#FACC15] cursor-pointer"
+                      />
+                      <span>Tambahkan</span>
+                    </label>
+                  </div>
+                  <span className="font-mono tabular-nums text-[#8B929E]">
+                    {parsedPreviewCount} baris
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={parsedPreviewCount === 0}
+                  onClick={() => {
+                    onApplyTranscript(pasteText, pasteMode);
+                    setPasteText('');
+                    setShowCopasPanel(false);
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 h-8 px-3 text-xs font-semibold rounded-md bg-[#FACC15] hover:bg-[#FDE047] disabled:opacity-40 text-[#0B0C0E] transition-colors cursor-pointer"
+                >
+                  <ClipboardPaste className="w-3.5 h-3.5" />
+                  <span>Terapkan Transkrip</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Caption cue list */}

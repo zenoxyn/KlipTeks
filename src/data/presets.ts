@@ -2,6 +2,28 @@ import type { CaptionPreset } from '../types/caption';
 
 export const CAPTION_PRESETS: CaptionPreset[] = [
   {
+    id: 'popup-biru',
+    name: 'Popup Biru',
+    description: 'Popup saat teks muncul, biru saat diucapkan',
+    config: {
+      displayMode: 'chunk-pop',
+      fontFamily: 'Noto Sans',
+      fontSize: 58,
+      uppercase: false,
+      primaryColor: '#FFFFFF',
+      highlightColor: '#3B82F6',
+      outlineColor: '#000000',
+      outlineWidth: 6,
+      boxBackground: false,
+      boxColor: '#000000',
+      boxOpacity: 0.72,
+      yPercent: 71,
+      wordsPerChunk: 3,
+      showSpeakerLabel: false,
+      popScale: 1.0,
+    },
+  },
+  {
     id: 'viral-kuning',
     name: 'Viral Kuning',
     description: 'Tebal kapital, sorotan kuning per kata',
@@ -120,6 +142,7 @@ export const HIGHLIGHT_SWATCHES = [
   { name: 'Hijau Mint', hex: '#34D399' },
   { name: 'Oranye Hangat', hex: '#FB923C' },
   { name: 'Merah Muda', hex: '#F472B6' },
+  { name: 'Biru Elektrik', hex: '#3B82F6' },
 ];
 
 export const CAPTION_FONTS = [

@@ -26,6 +26,7 @@ import {
   addSpeaker,
   generateSrt,
   mergeSegments,
+  parsePastedTranscript,
   removeSpeakerAndReassign,
   renameSpeaker,
   splitSegment,
@@ -71,6 +72,9 @@ function loadInitialProject(): VideoProject {
     if (raw) {
       const parsed = JSON.parse(raw) as VideoProject;
       if (parsed && parsed.sourceUrl && Array.isArray(parsed.segments) && parsed.style) {
+        if (parsed.style.presetId === 'popup-biru' && parsed.style.popScale > 1) {
+          parsed.style = { ...parsed.style, popScale: 1.0 };
+        }
         return parsed;
       }
     }
@@ -354,6 +358,42 @@ export default function App() {
       return { ...prev, segments: next, updatedAt: Date.now() };
     });
   }, [currentTime]);
+
+  const handleApplyTranscript = useCallback(
+    (rawText: string, mode: 'replace' | 'append') => {
+      setProject((prev) => {
+        const lastEnd =
+          mode === 'append' && prev.segments.length > 0
+            ? prev.segments[prev.segments.length - 1].end
+            : 0;
+        const parsed = parsePastedTranscript(
+          rawText,
+          Math.max(prev.duration, lastEnd + 2),
+          prev.speakers,
+          mode === 'append' ? lastEnd : 0,
+        );
+        if (parsed.segments.length === 0) return prev;
+        const nextSegments =
+          mode === 'append'
+            ? [...prev.segments, ...parsed.segments].sort((a, b) => a.start - b.start)
+            : parsed.segments;
+        setNotice({
+          type: 'info',
+          message:
+            mode === 'append'
+              ? `${parsed.segments.length} baris transkrip berhasil ditambahkan.`
+              : `Transkrip berhasil diganti dengan ${parsed.segments.length} baris baru.`,
+        });
+        return {
+          ...prev,
+          speakers: parsed.speakers,
+          segments: nextSegments,
+          updatedAt: Date.now(),
+        };
+      });
+    },
+    [],
+  );
 
   const handleQuickDownloadSrt = useCallback(() => {
     const srt = generateSrt(project.segments, project.trim);
@@ -671,6 +711,7 @@ export default function App() {
             onUpdateSpeakerColor={handleUpdateSpeakerColor}
             onAddSpeaker={handleAddSpeaker}
             onDeleteSpeaker={handleDeleteSpeaker}
+            onApplyTranscript={handleApplyTranscript}
           />
 
           <VideoStage
@@ -780,6 +821,7 @@ export default function App() {
                 onUpdateSpeakerColor={handleUpdateSpeakerColor}
                 onAddSpeaker={handleAddSpeaker}
                 onDeleteSpeaker={handleDeleteSpeaker}
+                onApplyTranscript={handleApplyTranscript}
               />
             ) : (
               <StylePanel
