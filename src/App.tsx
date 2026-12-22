@@ -34,6 +34,36 @@ import {
 } from './utils/captions';
 
 const STORAGE_KEY = 'klipteks-studio-project-v1';
+const MAX_UPLOAD_BYTES = 250 * 1024 * 1024;
+const UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024;
+
+async function readJsonResponse<T>(res: Response, fallbackError: string): Promise<T> {
+  const raw = await res.text();
+  let parsed: (T & { error?: string }) | null = null;
+  if (raw) {
+    try {
+      parsed = JSON.parse(raw) as T & { error?: string };
+    } catch {
+      parsed = null;
+    }
+  }
+  if (!res.ok) {
+    if (parsed?.error) {
+      throw new Error(parsed.error);
+    }
+    if (res.status === 413) {
+      throw new Error('Ukuran file terlalu besar untuk dikirim sekaligus.');
+    }
+    if (res.status === 504 || res.status === 502) {
+      throw new Error(`${fallbackError} Server membutuhkan waktu terlalu lama (HTTP ${res.status}).`);
+    }
+    throw new Error(`${fallbackError} (HTTP ${res.status})`);
+  }
+  if (!parsed) {
+    throw new Error(`${fallbackError} Respons server tidak valid.`);
+  }
+  return parsed;
+}
 
 function loadInitialProject(): VideoProject {
   try {
@@ -364,10 +394,12 @@ export default function App() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ filename, isDefaultClip }),
         });
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data?.error || 'Transkripsi otomatis gagal.');
-        }
+        const data = await readJsonResponse<{
+          speakers?: VideoProject['speakers'];
+          segments?: VideoProject['segments'];
+          hookTitle?: string;
+          hookSubtext?: string;
+        }>(res, 'Transkripsi otomatis gagal.');
         setProject((prev) => ({
           ...prev,
           speakers: data.speakers?.length ? data.speakers : prev.speakers,
@@ -406,17 +438,70 @@ export default function App() {
     e.target.value = '';
     if (!file) return;
 
+    if (file.size > MAX_UPLOAD_BYTES) {
+      setNotice({
+        type: 'error',
+        message: 'Ukuran video terlalu besar (maksimal 250 MB).',
+      });
+      return;
+    }
+
     setIsUploading(true);
-    setNotice({ type: 'info', message: `Mengunggah "${file.name}"...` });
+    setNotice({ type: 'info', message: `Menyiapkan unggahan "${file.name}"...` });
 
     try {
-      const formData = new FormData();
-      formData.append('video', file);
-      const res = await fetch('/api/upload', { method: 'POST', body: formData });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.error || 'Gagal mengunggah video.');
+      const totalChunks = Math.max(1, Math.ceil(file.size / UPLOAD_CHUNK_BYTES));
+      const initRes = await fetch('/api/upload/init', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          originalName: file.name,
+          totalSize: file.size,
+          totalChunks,
+        }),
+      });
+      const initData = await readJsonResponse<{ uploadId: string; chunkSize?: number }>(
+        initRes,
+        'Gagal memulai unggahan video.',
+      );
+      const chunkSize = initData.chunkSize || UPLOAD_CHUNK_BYTES;
+
+      for (let i = 0; i < totalChunks; i++) {
+        const start = i * chunkSize;
+        const end = Math.min(file.size, start + chunkSize);
+        const chunkBlob = file.slice(start, end);
+        const pct = Math.round(((i + 1) / totalChunks) * 100);
+        setNotice({
+          type: 'info',
+          message: `Mengunggah "${file.name}"... ${Math.min(99, Math.round((i / totalChunks) * 100))}%`,
+        });
+
+        const chunkRes = await fetch(
+          `/api/upload/chunk/${encodeURIComponent(initData.uploadId)}/${i}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/octet-stream' },
+            body: chunkBlob,
+          },
+        );
+        await readJsonResponse(chunkRes, 'Gagal mengunggah potongan video.');
+        setNotice({
+          type: 'info',
+          message: `Mengunggah "${file.name}"... ${pct}%`,
+        });
       }
+
+      const completeRes = await fetch(
+        `/api/upload/complete/${encodeURIComponent(initData.uploadId)}`,
+        { method: 'POST' },
+      );
+      const data = await readJsonResponse<{
+        filename: string;
+        videoUrl: string;
+        duration?: number;
+        width?: number;
+        height?: number;
+      }>(completeRes, 'Gagal memproses video yang diunggah.');
 
       const baseTitle = file.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
       setProject((prev) => ({
@@ -555,7 +640,7 @@ export default function App() {
             ) : isTranscribing || isUploading ? (
               <Loader2 className="w-3.5 h-3.5 text-[#FACC15] animate-spin shrink-0" />
             ) : null}
-            <span className="truncate">{notice.message}</span>
+            <span className="break-words">{notice.message}</span>
           </div>
           <button
             type="button"

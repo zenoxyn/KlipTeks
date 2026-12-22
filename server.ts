@@ -130,15 +130,112 @@ const upload = multer({
 const app = express();
 app.use(express.json({ limit: '6mb' }));
 
-// Serve uploaded videos safely with Range support
-app.use(
-  '/api/uploads',
-  express.static(UPLOADS_DIR, {
-    fallthrough: false,
-    acceptRanges: true,
-    maxAge: '1h',
-  }),
-);
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_UPLOAD_BYTES = 250 * 1024 * 1024;
+const UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024;
+const STREAM_CHUNK_CAP_BYTES = 16 * 1024 * 1024;
+const UPLOAD_SESSION_TTL_MS = 15 * 60 * 1000;
+
+function safeUnlink(filePath: string) {
+  try {
+    if (filePath && fs.existsSync(filePath)) fs.unlinkSync(filePath);
+  } catch {
+    // Ignore cleanup errors
+  }
+}
+
+const VIDEO_MIME_BY_EXT: Record<string, string> = {
+  '.mp4': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.m4v': 'video/mp4',
+  '.mkv': 'video/x-matroska',
+};
+
+interface UploadSession {
+  id: string;
+  originalName: string;
+  finalFilename: string;
+  partPath: string;
+  finalPath: string;
+  totalSize: number;
+  totalChunks: number;
+  chunkSize: number;
+  receivedChunks: Set<number>;
+  timer?: NodeJS.Timeout;
+}
+
+const uploadSessions = new Map<string, UploadSession>();
+
+function scheduleUploadCleanup(session: UploadSession) {
+  if (session.timer) clearTimeout(session.timer);
+  session.timer = setTimeout(() => {
+    safeUnlink(session.partPath);
+    uploadSessions.delete(session.id);
+  }, UPLOAD_SESSION_TTL_MS);
+  session.timer.unref?.();
+}
+
+function getSafeVideoExt(originalName: string): string {
+  const ext = path.extname(originalName).toLowerCase().replace(/[^a-z0-9.]/g, '');
+  return VIDEO_MIME_BY_EXT[ext] ? ext : '.mp4';
+}
+
+// Serve uploaded videos safely with Range support capped at 16 MiB per response
+app.get('/api/uploads/:filename', (req, res) => {
+  const filePath = resolveSafeVideoPath(req.params.filename, false);
+  if (!filePath) {
+    res.status(404).json({ error: 'File video tidak ditemukan.' });
+    return;
+  }
+  const stat = fs.statSync(filePath);
+  const totalSize = stat.size;
+  const ext = path.extname(filePath).toLowerCase();
+  const contentType = VIDEO_MIME_BY_EXT[ext] || 'video/mp4';
+
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+
+  const rangeHeader = req.headers.range;
+  if (rangeHeader) {
+    const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+    if (!match) {
+      res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+      return;
+    }
+    const start = match[1] ? Number(match[1]) : 0;
+    const requestedEnd = match[2] ? Math.min(totalSize - 1, Number(match[2])) : totalSize - 1;
+    if (
+      !Number.isInteger(start) ||
+      !Number.isInteger(requestedEnd) ||
+      start < 0 ||
+      start > requestedEnd ||
+      start >= totalSize
+    ) {
+      res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+      return;
+    }
+    const end = Math.min(requestedEnd, start + STREAM_CHUNK_CAP_BYTES - 1);
+    res.status(206);
+    res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+    res.setHeader('Content-Length', String(end - start + 1));
+    fs.createReadStream(filePath, { start, end }).pipe(res);
+    return;
+  }
+
+  if (totalSize > STREAM_CHUNK_CAP_BYTES) {
+    const end = STREAM_CHUNK_CAP_BYTES - 1;
+    res.status(206);
+    res.setHeader('Content-Range', `bytes 0-${end}/${totalSize}`);
+    res.setHeader('Content-Length', String(end + 1));
+    fs.createReadStream(filePath, { start: 0, end }).pipe(res);
+    return;
+  }
+
+  res.setHeader('Content-Length', String(totalSize));
+  fs.createReadStream(filePath).pipe(res);
+});
 
 let defaultClipInfoCache: { duration: number; width: number; height: number } | null = null;
 
@@ -159,6 +256,151 @@ app.get('/api/default-video-info', async (_req, res) => {
     });
   } catch (err) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Gagal membaca metadata video.' });
+  }
+});
+
+app.post('/api/upload/init', (req, res) => {
+  const { originalName, totalSize, totalChunks } = req.body as {
+    originalName?: string;
+    totalSize?: number;
+    totalChunks?: number;
+  };
+  const safeName = typeof originalName === 'string' && originalName.trim() ? originalName.trim() : 'video.mp4';
+  const size = Number(totalSize);
+  const chunks = Number(totalChunks);
+
+  if (!Number.isFinite(size) || size <= 0) {
+    res.status(400).json({ error: 'Ukuran file video tidak valid.' });
+    return;
+  }
+  if (size > MAX_UPLOAD_BYTES) {
+    res.status(413).json({ error: 'Ukuran video terlalu besar (maksimal 250 MB).' });
+    return;
+  }
+  if (!Number.isInteger(chunks) || chunks < 1 || chunks > 64) {
+    res.status(400).json({ error: 'Jumlah potongan unggahan tidak valid.' });
+    return;
+  }
+
+  const ext = getSafeVideoExt(safeName);
+  const id = crypto.randomUUID();
+  const finalFilename = `clip-${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`;
+  const partPath = path.join(UPLOADS_DIR, `${finalFilename}.part`);
+  const finalPath = path.join(UPLOADS_DIR, finalFilename);
+
+  const session: UploadSession = {
+    id,
+    originalName: safeName,
+    finalFilename,
+    partPath,
+    finalPath,
+    totalSize: size,
+    totalChunks: chunks,
+    chunkSize: UPLOAD_CHUNK_BYTES,
+    receivedChunks: new Set<number>(),
+  };
+  uploadSessions.set(id, session);
+  scheduleUploadCleanup(session);
+
+  res.json({
+    uploadId: id,
+    chunkSize: UPLOAD_CHUNK_BYTES,
+  });
+});
+
+app.post(
+  '/api/upload/chunk/:uploadId/:chunkIndex',
+  express.raw({ type: 'application/octet-stream', limit: '16mb' }),
+  (req, res) => {
+    const { uploadId, chunkIndex } = req.params;
+    if (!UUID_RE.test(uploadId)) {
+      res.status(400).json({ error: 'ID sesi unggah tidak valid.' });
+      return;
+    }
+    const session = uploadSessions.get(uploadId);
+    if (!session) {
+      res.status(404).json({ error: 'Sesi unggah tidak ditemukan atau sudah kedaluwarsa.' });
+      return;
+    }
+    const idx = Number(chunkIndex);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= session.totalChunks) {
+      res.status(400).json({ error: 'Indeks potongan video tidak valid.' });
+      return;
+    }
+    const body = req.body as Buffer;
+    if (!Buffer.isBuffer(body) || body.length === 0) {
+      res.status(400).json({ error: 'Data potongan video kosong.' });
+      return;
+    }
+
+    try {
+      const offset = idx * session.chunkSize;
+      if (offset + body.length > session.totalSize + 1024) {
+        res.status(413).json({ error: 'Potongan video melebihi ukuran file yang dilaporkan.' });
+        return;
+      }
+      const fd = fs.openSync(session.partPath, fs.existsSync(session.partPath) ? 'r+' : 'w+');
+      try {
+        fs.writeSync(fd, body, 0, body.length, offset);
+      } finally {
+        fs.closeSync(fd);
+      }
+      session.receivedChunks.add(idx);
+      scheduleUploadCleanup(session);
+      res.json({
+        received: session.receivedChunks.size,
+        totalChunks: session.totalChunks,
+      });
+    } catch (err) {
+      safeUnlink(session.partPath);
+      uploadSessions.delete(session.id);
+      if (session.timer) clearTimeout(session.timer);
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Gagal menyimpan potongan video.',
+      });
+    }
+  },
+);
+
+app.post('/api/upload/complete/:uploadId', async (req, res) => {
+  const { uploadId } = req.params;
+  if (!UUID_RE.test(uploadId)) {
+    res.status(400).json({ error: 'ID sesi unggah tidak valid.' });
+    return;
+  }
+  const session = uploadSessions.get(uploadId);
+  if (!session) {
+    res.status(404).json({ error: 'Sesi unggah tidak ditemukan atau sudah kedaluwarsa.' });
+    return;
+  }
+  if (session.receivedChunks.size !== session.totalChunks) {
+    res.status(400).json({
+      error: `Unggahan belum lengkap (${session.receivedChunks.size}/${session.totalChunks} bagian).`,
+    });
+    return;
+  }
+
+  try {
+    if (session.timer) clearTimeout(session.timer);
+    fs.renameSync(session.partPath, session.finalPath);
+    uploadSessions.delete(session.id);
+
+    const info = await probeVideo(session.finalPath);
+    res.json({
+      filename: session.finalFilename,
+      originalName: session.originalName,
+      videoUrl: `/api/uploads/${session.finalFilename}`,
+      duration: info.duration,
+      width: info.width,
+      height: info.height,
+    });
+  } catch (err) {
+    safeUnlink(session.partPath);
+    safeUnlink(session.finalPath);
+    uploadSessions.delete(session.id);
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Gagal membaca file video yang diunggah.',
+    });
   }
 });
 
@@ -382,7 +624,6 @@ Rules:
 });
 
 const EXPORT_JOB_TTL_MS = 15 * 60 * 1000;
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 interface ExportJob {
   id: string;
@@ -398,14 +639,6 @@ interface ExportJob {
 }
 
 const exportJobs = new Map<string, ExportJob>();
-
-function safeUnlink(filePath: string) {
-  try {
-    if (filePath && fs.existsSync(filePath)) fs.unlinkSync(filePath);
-  } catch {
-    // Ignore cleanup errors
-  }
-}
 
 function scheduleJobCleanup(job: ExportJob) {
   if (job.timer) clearTimeout(job.timer);
