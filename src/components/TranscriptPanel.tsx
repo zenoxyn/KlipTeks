@@ -304,49 +304,87 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
         </div>
 
         {/* Compact Copy / Paste Transcript Strip */}
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => handleCopyToClipboard(copyTextValue)}
-            disabled={segments.length === 0}
-            className={`flex-1 inline-flex items-center justify-center gap-1.5 h-8 px-2.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15] ${
-              copyFeedback
-                ? 'bg-emerald-950/60 border-emerald-500/60 text-emerald-300'
-                : 'bg-[#16191F] hover:bg-[#1F242E] border-[#262A33] text-[#D4D8DF]'
-            }`}
-          >
-            {copyFeedback ? (
-              <>
-                <Check className="w-3.5 h-3.5" />
-                <span>Tersalin!</span>
-              </>
-            ) : (
-              <>
-                <Copy className="w-3.5 h-3.5" />
-                <span>Salin Teks</span>
-              </>
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (!showCopasPanel) {
-                setShowSpeakerManager(false);
-                setCopasTab('tempel');
+        <div className="space-y-1.5">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleCopyToClipboard(copyTextValue)}
+              disabled={segments.length === 0}
+              title={
+                includeSpeakers && includeTimestamps
+                  ? 'Salin transkrip beserta nama pembicara dan waktu'
+                  : includeSpeakers
+                  ? 'Salin transkrip beserta nama pembicara'
+                  : includeTimestamps
+                  ? 'Salin transkrip beserta waktu'
+                  : 'Salin teks transkrip polos'
               }
-              setShowCopasPanel((v) => !v);
-            }}
-            aria-expanded={showCopasPanel}
-            aria-controls="copas-transcript-panel"
-            className={`flex-1 inline-flex items-center justify-center gap-1.5 h-8 px-2.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15] ${
-              showCopasPanel
-                ? 'bg-[#FACC15] border-[#FACC15] text-[#0B0C0E] font-semibold'
-                : 'bg-[#16191F] hover:bg-[#1F242E] border-[#262A33] text-[#D4D8DF]'
-            }`}
+              className={`flex-1 inline-flex items-center justify-center gap-1.5 h-8 px-2.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15] ${
+                copyFeedback
+                  ? 'bg-emerald-950/60 border-emerald-500/60 text-emerald-300'
+                  : 'bg-[#16191F] hover:bg-[#1F242E] border-[#262A33] text-[#D4D8DF]'
+              }`}
+            >
+              {copyFeedback ? (
+                <>
+                  <Check className="w-3.5 h-3.5" />
+                  <span>Tersalin!</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Salin Teks</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!showCopasPanel) {
+                  setShowSpeakerManager(false);
+                  setCopasTab('tempel');
+                }
+                setShowCopasPanel((v) => !v);
+              }}
+              aria-expanded={showCopasPanel}
+              aria-controls="copas-transcript-panel"
+              className={`flex-1 inline-flex items-center justify-center gap-1.5 h-8 px-2.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15] ${
+                showCopasPanel
+                  ? 'bg-[#FACC15] border-[#FACC15] text-[#0B0C0E] font-semibold'
+                  : 'bg-[#16191F] hover:bg-[#1F242E] border-[#262A33] text-[#D4D8DF]'
+              }`}
+            >
+              <ClipboardPaste className="w-3.5 h-3.5" />
+              <span>Copas Transkrip</span>
+            </button>
+          </div>
+
+          <div
+            aria-label="Opsi format salin transkrip"
+            className="flex items-center justify-between gap-2 px-0.5 text-[11px] text-[#8B929E]"
           >
-            <ClipboardPaste className="w-3.5 h-3.5" />
-            <span>Copas Transkrip</span>
-          </button>
+            <span>Sertakan saat salin:</span>
+            <div className="flex items-center gap-3 text-[#C5CBD6]">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer hover:text-[#F4F5F7]">
+                <input
+                  type="checkbox"
+                  checked={includeSpeakers}
+                  onChange={(e) => setIncludeSpeakers(e.target.checked)}
+                  className="w-3.5 h-3.5 accent-[#FACC15] cursor-pointer"
+                />
+                <span>Pembicara</span>
+              </label>
+              <label className="inline-flex items-center gap-1.5 cursor-pointer hover:text-[#F4F5F7]">
+                <input
+                  type="checkbox"
+                  checked={includeTimestamps}
+                  onChange={(e) => setIncludeTimestamps(e.target.checked)}
+                  className="w-3.5 h-3.5 accent-[#FACC15] cursor-pointer"
+                />
+                <span>Waktu</span>
+              </label>
+            </div>
+          </div>
         </div>
 
         {/* Collapsible Copy / Paste Transcript Drawer */}
@@ -393,27 +431,6 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
 
             {copasTab === 'salin' ? (
               <div className="space-y-2">
-                <div className="flex items-center gap-4 text-[11px] text-[#C5CBD6]">
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={includeTimestamps}
-                      onChange={(e) => setIncludeTimestamps(e.target.checked)}
-                      className="w-3.5 h-3.5 accent-[#FACC15] cursor-pointer"
-                    />
-                    <span>Sertakan waktu</span>
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={includeSpeakers}
-                      onChange={(e) => setIncludeSpeakers(e.target.checked)}
-                      className="w-3.5 h-3.5 accent-[#FACC15] cursor-pointer"
-                    />
-                    <span>Pembicara</span>
-                  </label>
-                </div>
-
                 <textarea
                   readOnly
                   rows={5}

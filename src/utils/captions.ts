@@ -728,7 +728,7 @@ export function parsePastedTranscript(
 
       let speakerId = nextSpeakers[0].id;
       let text = bodyRaw;
-      const spkMatch = bodyRaw.match(/^([A-Za-z0-9.\s\-_]{1,28}):\s+(.+)$/);
+      const spkMatch = bodyRaw.match(/^([A-Za-z0-9\u00C0-\u024F.\s\-_()]{1,32}):\s+(.+)$/);
       if (spkMatch && !/^https?$/i.test(spkMatch[1].trim())) {
         speakerId = findOrCreateSpeaker(spkMatch[1]);
         text = spkMatch[2].trim();
@@ -789,7 +789,7 @@ export function parsePastedTranscript(
     if (!rest) continue;
 
     let speakerId = nextSpeakers[0].id;
-    const spkMatch = rest.match(/^([A-Za-z0-9.\s\-_]{1,28}):\s+(.+)$/);
+    const spkMatch = rest.match(/^([A-Za-z0-9\u00C0-\u024F.\s\-_()]{1,32}):\s+(.+)$/);
     if (spkMatch && !/^https?$/i.test(spkMatch[1].trim())) {
       speakerId = findOrCreateSpeaker(spkMatch[1]);
       rest = spkMatch[2].trim();

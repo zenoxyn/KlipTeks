@@ -364,5 +364,15 @@ test('parsePastedTranscript handles plain lines, SRT blocks, and timestamped spe
   assert.equal(srtRes.segments[0].text, 'Tes SRT pertama');
   assert.equal(srtRes.segments[1].start, 4);
   assert.equal(srtRes.segments[1].end, 6.2);
+
+  const spkOnlyRes = parsePastedTranscript(
+    'Dr. Andi (Host): Halo semuanya!\nTamu 1: Siap ngobrol santai.',
+    12,
+    speakers,
+  );
+  assert.equal(spkOnlyRes.segments.length, 2);
+  assert.equal(spkOnlyRes.segments[0].text, 'Halo semuanya!');
+  assert.equal(spkOnlyRes.speakers.find((s) => s.id === spkOnlyRes.segments[0].speakerId)?.name, 'Dr. Andi (Host)');
+  assert.equal(spkOnlyRes.speakers.find((s) => s.id === spkOnlyRes.segments[1].speakerId)?.name, 'Tamu 1');
 });
 
