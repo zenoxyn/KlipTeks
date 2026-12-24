@@ -39,6 +39,7 @@ interface VideoStageProps {
   hook: HookTitleConfig;
   videoRef: React.RefObject<HTMLVideoElement | null>;
   onTimeUpdate: (time: number) => void;
+  onActiveSegmentChange?: (segmentId: string | null) => void;
   onPlayStateChange: (playing: boolean) => void;
   onDurationDetected: (duration: number, width: number, height: number) => void;
   onTogglePlay: () => void;
@@ -62,7 +63,7 @@ function hexToRgba(hex: string, opacity: number): string {
   return `rgba(${r}, ${g}, ${b}, ${opacity})`;
 }
 
-export const VideoStage: React.FC<VideoStageProps> = ({
+const VideoStageComponent: React.FC<VideoStageProps> = ({
   videoUrl,
   width,
   height,
@@ -77,6 +78,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   hook,
   videoRef,
   onTimeUpdate,
+  onActiveSegmentChange,
   onPlayStateChange,
   onDurationDetected,
   onTogglePlay,
@@ -85,8 +87,150 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   onSkip,
 }) => {
   const frameRef = useRef<HTMLDivElement | null>(null);
+  const playheadTrackRef = useRef<HTMLDivElement | null>(null);
+  const timeTextRef = useRef<HTMLSpanElement | null>(null);
+  const sliderRef = useRef<HTMLDivElement | null>(null);
   const [frameWidth, setFrameWidth] = useState(320);
   const [showSafeZone, setShowSafeZone] = useState(false);
+  const [displayTime, setDisplayTime] = useState(currentTime);
+
+  const lastCueKeyRef = useRef<string>('');
+  const lastSegIdRef = useRef<string | null>(null);
+
+  const latestRef = useRef({
+    duration,
+    trim,
+    segments,
+    styleConfig,
+    onTimeUpdate,
+    onActiveSegmentChange,
+    onPlayStateChange,
+  });
+  latestRef.current = {
+    duration,
+    trim,
+    segments,
+    styleConfig,
+    onTimeUpdate,
+    onActiveSegmentChange,
+    onPlayStateChange,
+  };
+
+  const writePlayheadDom = (time: number, totalDuration: number) => {
+    const safeDur = Math.max(0.1, totalDuration);
+    const pct = Math.min(100, Math.max(0, (time / safeDur) * 100));
+    if (playheadTrackRef.current) {
+      playheadTrackRef.current.style.transform = `translate3d(${pct}%, 0, 0)`;
+    }
+    if (timeTextRef.current) {
+      timeTextRef.current.textContent = formatTimestamp(time);
+    }
+    if (sliderRef.current) {
+      sliderRef.current.setAttribute('aria-valuenow', time.toFixed(1));
+    }
+  };
+
+  const buildCueSignature = (
+    time: number,
+    segs: CaptionSegment[],
+    cfg: CaptionStyleConfig,
+    tr: TrimRange,
+  ) => {
+    const seg = findActiveSegment(segs, time);
+    const chunk = seg
+      ? buildActiveCaptionChunk(seg, time, cfg.displayMode, cfg.wordsPerChunk)
+      : null;
+    const trimmedOut = time < tr.start || time > tr.end ? 1 : 0;
+    return {
+      segId: seg?.id ?? null,
+      cueKey: `${seg?.id ?? ''}|${chunk?.chunkIndex ?? -1}|${chunk?.activeWordIndex ?? -1}|${trimmedOut}`,
+    };
+  };
+
+  // Sync external seeks / resets into local high-frequency state & DOM refs
+  useEffect(() => {
+    setDisplayTime(currentTime);
+    writePlayheadDom(currentTime, duration);
+    const { segId, cueKey } = buildCueSignature(currentTime, segments, styleConfig, trim);
+    lastCueKeyRef.current = cueKey;
+    if (segId !== lastSegIdRef.current) {
+      lastSegIdRef.current = segId;
+      onActiveSegmentChange?.(segId);
+    }
+  }, [currentTime, duration]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Recompute cue signature when user edits segments/style while paused
+  useEffect(() => {
+    if (isPlaying) return;
+    const t = videoRef.current?.currentTime ?? displayTime;
+    const { segId, cueKey } = buildCueSignature(t, segments, styleConfig, trim);
+    lastCueKeyRef.current = cueKey;
+    if (segId !== lastSegIdRef.current) {
+      lastSegIdRef.current = segId;
+      onActiveSegmentChange?.(segId);
+    }
+  }, [segments, styleConfig, trim, isPlaying]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Silky 60fps requestAnimationFrame loop during playback
+  useEffect(() => {
+    if (!isPlaying) return;
+    let rafId = 0;
+
+    const tick = () => {
+      const video = videoRef.current;
+      if (!video) return;
+
+      const {
+        duration: dur,
+        trim: tr,
+        segments: segs,
+        styleConfig: cfg,
+        onTimeUpdate: emitTime,
+        onActiveSegmentChange: emitSeg,
+        onPlayStateChange: emitPlay,
+      } = latestRef.current;
+
+      const t = video.currentTime;
+
+      // Respect active trim end during continuous playback
+      if (tr.removeOutro && tr.end > tr.start && t >= tr.end) {
+        video.pause();
+        video.currentTime = tr.start;
+        writePlayheadDom(tr.start, dur);
+        setDisplayTime(tr.start);
+        const { segId, cueKey } = buildCueSignature(tr.start, segs, cfg, tr);
+        lastCueKeyRef.current = cueKey;
+        if (segId !== lastSegIdRef.current) {
+          lastSegIdRef.current = segId;
+          emitSeg?.(segId);
+        }
+        emitPlay(false);
+        emitTime(tr.start);
+        return;
+      }
+
+      // Direct DOM updates at display refresh rate (zero React re-renders)
+      writePlayheadDom(t, dur);
+
+      // Re-render caption overlay only when active segment/chunk/word changes
+      const { segId, cueKey } = buildCueSignature(t, segs, cfg, tr);
+      if (cueKey !== lastCueKeyRef.current) {
+        lastCueKeyRef.current = cueKey;
+        setDisplayTime(t);
+      }
+      if (segId !== lastSegIdRef.current) {
+        lastSegIdRef.current = segId;
+        emitSeg?.(segId);
+      }
+
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [isPlaying, videoRef]);
 
   useEffect(() => {
     const el = frameRef.current;
@@ -108,19 +252,19 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const scale = frameWidth / refWidth;
 
   const activeSegment = useMemo(
-    () => findActiveSegment(segments, currentTime),
-    [segments, currentTime],
+    () => findActiveSegment(segments, displayTime),
+    [segments, displayTime],
   );
 
   const activeChunk = useMemo(() => {
     if (!activeSegment) return null;
     return buildActiveCaptionChunk(
       activeSegment,
-      currentTime,
+      displayTime,
       styleConfig.displayMode,
       styleConfig.wordsPerChunk,
     );
-  }, [activeSegment, currentTime, styleConfig.displayMode, styleConfig.wordsPerChunk]);
+  }, [activeSegment, displayTime, styleConfig.displayMode, styleConfig.wordsPerChunk]);
 
   const speakerMap = useMemo(
     () => new Map(speakers.map((s) => [s.id, s])),
@@ -135,9 +279,10 @@ export const VideoStage: React.FC<VideoStageProps> = ({
   const speakerFontPx = Math.max(3.5, 28 * scale);
 
   const textShadowStyle = useMemo(() => {
-    if (styleConfig.boxBackground || outlinePx <= 0.1) return 'none';
+    if (styleConfig.boxBackground || styleConfig.outlineWidth <= 0) return 'none';
     const c = styleConfig.outlineColor;
-    const r = Math.max(1, outlinePx * 0.65);
+    const r = Math.max(0.15, outlinePx * 0.65);
+    const dropAlpha = styleConfig.outlineWidth < 1 ? 0.35 + styleConfig.outlineWidth * 0.3 : 0.65;
     return [
       `${-r}px ${-r}px 0 ${c}`,
       `${r}px ${-r}px 0 ${c}`,
@@ -147,23 +292,26 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       `0 ${r}px 0 ${c}`,
       `${-r}px 0 0 ${c}`,
       `${r}px 0 0 ${c}`,
-      `0 ${Math.max(2, r * 1.1)}px ${Math.max(4, r * 1.6)}px rgba(0,0,0,0.65)`,
+      `0 ${Math.max(1, r * 1.1)}px ${Math.max(2.5, r * 1.6)}px rgba(0,0,0,${dropAlpha.toFixed(2)})`,
     ].join(', ');
-  }, [styleConfig.boxBackground, styleConfig.outlineColor, outlinePx]);
+  }, [styleConfig.boxBackground, styleConfig.outlineColor, styleConfig.outlineWidth, outlinePx]);
 
   const safeDuration = Math.max(0.1, duration);
-  const playheadPct = Math.min(100, Math.max(0, (currentTime / safeDuration) * 100));
+  const playheadPct = Math.min(100, Math.max(0, (displayTime / safeDuration) * 100));
   const trimStartPct = Math.min(100, Math.max(0, (trim.start / safeDuration) * 100));
   const trimEndPct = Math.min(100, Math.max(trimStartPct, (trim.end / safeDuration) * 100));
 
   const effectiveDuration = Math.max(0, trim.end - trim.start);
-  const isInTrimmedOut = currentTime < trim.start || currentTime > trim.end;
+  const isInTrimmedOut = displayTime < trim.start || displayTime > trim.end;
 
   const handleTimelineClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     if (rect.width <= 0) return;
     const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    onSeek(Number((ratio * safeDuration).toFixed(2)));
+    const nextTime = Number((ratio * safeDuration).toFixed(2));
+    writePlayheadDom(nextTime, safeDuration);
+    setDisplayTime(nextTime);
+    onSeek(nextTime);
   };
 
   return (
@@ -208,7 +356,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             src={videoUrl}
             playsInline
             muted={isMuted}
-            preload="metadata"
+            preload="auto"
             onClick={onTogglePlay}
             onLoadedMetadata={(e) => {
               const v = e.currentTarget;
@@ -223,21 +371,49 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                 }
               }
             }}
-            onTimeUpdate={(e) => {
+            onSeeked={(e) => {
               const t = e.currentTarget.currentTime;
-              // Respect active trim end during continuous playback
-              if (trim.removeOutro && trim.end > trim.start && t >= trim.end) {
+              writePlayheadDom(t, duration);
+              setDisplayTime(t);
+              const { segId, cueKey } = buildCueSignature(t, segments, styleConfig, trim);
+              lastCueKeyRef.current = cueKey;
+              if (segId !== lastSegIdRef.current) {
+                lastSegIdRef.current = segId;
+                onActiveSegmentChange?.(segId);
+              }
+            }}
+            onTimeUpdate={(e) => {
+              // Keep as background-tab fallback for trim outro enforcement
+              if (trim.removeOutro && trim.end > trim.start && e.currentTarget.currentTime >= trim.end) {
                 e.currentTarget.pause();
                 e.currentTarget.currentTime = trim.start;
+                writePlayheadDom(trim.start, duration);
+                setDisplayTime(trim.start);
                 onPlayStateChange(false);
                 onTimeUpdate(trim.start);
-                return;
               }
-              onTimeUpdate(t);
             }}
             onPlay={() => onPlayStateChange(true)}
-            onPause={() => onPlayStateChange(false)}
-            onEnded={() => onPlayStateChange(false)}
+            onPause={(e) => {
+              const t = e.currentTarget.currentTime;
+              writePlayheadDom(t, duration);
+              setDisplayTime(t);
+              const { segId, cueKey } = buildCueSignature(t, segments, styleConfig, trim);
+              lastCueKeyRef.current = cueKey;
+              if (segId !== lastSegIdRef.current) {
+                lastSegIdRef.current = segId;
+                onActiveSegmentChange?.(segId);
+              }
+              onPlayStateChange(false);
+              onTimeUpdate(t);
+            }}
+            onEnded={(e) => {
+              const t = e.currentTarget.currentTime;
+              writePlayheadDom(t, duration);
+              setDisplayTime(t);
+              onPlayStateChange(false);
+              onTimeUpdate(t);
+            }}
             className="w-full h-full object-contain bg-black cursor-pointer"
           />
 
@@ -248,7 +424,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               className="pointer-events-none absolute left-0 right-0 flex flex-col items-center px-[7%] text-center"
               style={{
                 top: `${hook.yPercent}%`,
-                transform: 'translateY(-50%)',
+                transform: 'translate3d(0, -50%, 0)',
               }}
             >
               <div
@@ -287,7 +463,8 @@ export const VideoStage: React.FC<VideoStageProps> = ({
               className="pointer-events-none absolute left-0 right-0 flex flex-col items-center px-[6%] text-center"
               style={{
                 top: `${styleConfig.yPercent}%`,
-                transform: 'translateY(-50%)',
+                transform: 'translate3d(0, -50%, 0)',
+                willChange: 'transform',
               }}
             >
               {styleConfig.showSpeakerLabel && activeSpeaker && activeSpeaker.name.trim() && (
@@ -345,7 +522,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
                           transform: shouldPop ? `scale(${styleConfig.popScale})` : 'scale(1)',
                           marginInline: popPadEm > 0 ? `${popPadEm}em` : undefined,
                           WebkitTextStroke:
-                            !styleConfig.boxBackground && outlinePx > 0.3
+                            !styleConfig.boxBackground && styleConfig.outlineWidth > 0
                               ? `${Math.min(2.6, outlinePx * 0.58)}px ${styleConfig.outlineColor}`
                               : undefined,
                           paintOrder: 'stroke fill',
@@ -405,11 +582,12 @@ export const VideoStage: React.FC<VideoStageProps> = ({
       <div className="w-full max-w-[440px] mt-3 shrink-0 space-y-2.5">
         {/* Interactive Trim & Cue Timeline */}
         <div
+          ref={sliderRef}
           role="slider"
           aria-label="Posisi waktu video"
           aria-valuemin={0}
           aria-valuemax={Number(safeDuration.toFixed(1))}
-          aria-valuenow={Number(currentTime.toFixed(1))}
+          aria-valuenow={Number(displayTime.toFixed(1))}
           tabIndex={0}
           onClick={handleTimelineClick}
           onKeyDown={(e) => {
@@ -459,11 +637,17 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             />
           )}
 
-          {/* Playhead line */}
+          {/* Playhead line (GPU-composited translate3d updated at 60fps via ref) */}
           <div
-            className="absolute inset-y-0 w-[2px] bg-[#FACC15] shadow-[0_0_8px_rgba(250,204,21,0.8)] pointer-events-none"
-            style={{ left: `calc(${playheadPct}% - 1px)` }}
-          />
+            ref={playheadTrackRef}
+            className="absolute inset-0 pointer-events-none"
+            style={{
+              transform: `translate3d(${playheadPct}%, 0, 0)`,
+              willChange: 'transform',
+            }}
+          >
+            <div className="w-[2px] h-full -ml-[1px] bg-[#FACC15] shadow-[0_0_8px_rgba(250,204,21,0.8)]" />
+          </div>
         </div>
 
         {/* Transport buttons */}
@@ -503,7 +687,7 @@ export const VideoStage: React.FC<VideoStageProps> = ({
             data-testid="time-readout"
             className="font-mono text-xs tabular-nums text-[#D4D8DF]"
           >
-            {formatTimestamp(currentTime)}
+            <span ref={timeTextRef}>{formatTimestamp(displayTime)}</span>
             <span className="text-[#6B7280] mx-1.5">/</span>
             <span className="text-[#8B929E]">{formatTimestamp(duration)}</span>
           </div>
@@ -521,3 +705,5 @@ export const VideoStage: React.FC<VideoStageProps> = ({
     </section>
   );
 };
+
+export const VideoStage = React.memo(VideoStageComponent);

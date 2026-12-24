@@ -376,3 +376,28 @@ test('parsePastedTranscript handles plain lines, SRT blocks, and timestamped spe
   assert.equal(spkOnlyRes.speakers.find((s) => s.id === spkOnlyRes.segments[1].speakerId)?.name, 'Tamu 1');
 });
 
+test('generateAss preserves fractional outlineWidth values below 1px', () => {
+  const popupPreset = CAPTION_PRESETS.find((p) => p.id === 'popup-biru')!;
+  const ass1080 = generateAss(
+    [{ id: '1', start: 0, end: 2, speakerId: 'host', text: 'Tes tipis' }],
+    { presetId: popupPreset.id, ...popupPreset.config, outlineWidth: 0.4 },
+    { enabled: false, text: '', subtext: '', yPercent: 22, accentColor: '#FACC15', fontSize: 50 },
+    [{ id: 'host', name: 'Host', color: '#FACC15' }],
+    { start: 0, end: 5, removeOutro: false, outroStart: 5 },
+    1080,
+    1920,
+  );
+  assert.match(ass1080, /^Style: Caption,.*,1,0\.4,3,5,/m);
+
+  const ass720 = generateAss(
+    [{ id: '1', start: 0, end: 2, speakerId: 'host', text: 'Tes tipis' }],
+    { presetId: popupPreset.id, ...popupPreset.config, outlineWidth: 0.2 },
+    { enabled: false, text: '', subtext: '', yPercent: 22, accentColor: '#FACC15', fontSize: 50 },
+    [{ id: 'host', name: 'Host', color: '#FACC15' }],
+    { start: 0, end: 5, removeOutro: false, outroStart: 5 },
+    720,
+    1280,
+  );
+  assert.match(ass720, /^Style: Caption,.*,1,0\.13,2,5,/m);
+});
+

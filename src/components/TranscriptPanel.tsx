@@ -14,7 +14,6 @@ import {
 } from 'lucide-react';
 import type { CaptionSegment, SpeakerProfile } from '../types/caption';
 import {
-  findActiveSegment,
   formatTimestamp,
   formatTranscriptText,
   parsePastedTranscript,
@@ -23,7 +22,7 @@ import {
 interface TranscriptPanelProps {
   segments: CaptionSegment[];
   speakers: SpeakerProfile[];
-  currentTime: number;
+  activeSegmentId: string | null;
   duration: number;
   onSeek: (time: number) => void;
   onUpdateSegment: (id: string, patch: Partial<CaptionSegment>) => void;
@@ -38,10 +37,10 @@ interface TranscriptPanelProps {
   onApplyTranscript: (rawText: string, mode: 'replace' | 'append') => void;
 }
 
-export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
+const TranscriptPanelComponent: React.FC<TranscriptPanelProps> = ({
   segments,
   speakers,
-  currentTime,
+  activeSegmentId,
   duration,
   onSeek,
   onUpdateSegment,
@@ -67,6 +66,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   const [pasteText, setPasteText] = useState('');
   const [pasteMode, setPasteMode] = useState<'replace' | 'append'>('replace');
   const [copyFeedback, setCopyFeedback] = useState(false);
+  const listRef = useRef<HTMLDivElement | null>(null);
   const activeRef = useRef<HTMLDivElement | null>(null);
   const copyFeedbackTimer = useRef<number | null>(null);
 
@@ -135,18 +135,23 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
     [speakers],
   );
 
-  const activeSegment = useMemo(
-    () => findActiveSegment(segments, currentTime),
-    [segments, currentTime],
+  const segmentIndexMap = useMemo(
+    () => new Map(segments.map((s, idx) => [s.id, idx])),
+    [segments],
   );
 
   useEffect(() => {
-    if (isEditingText || !activeRef.current) return;
-    activeRef.current.scrollIntoView({
-      behavior: 'smooth',
-      block: 'nearest',
-    });
-  }, [activeSegment?.id, isEditingText]);
+    if (isEditingText || !activeRef.current || !listRef.current) return;
+    const list = listRef.current;
+    const row = activeRef.current;
+    const listRect = list.getBoundingClientRect();
+    const rowRect = row.getBoundingClientRect();
+    if (rowRect.top < listRect.top + 8 || rowRect.bottom > listRect.bottom - 8) {
+      const offsetTop = rowRect.top - listRect.top + list.scrollTop;
+      const targetTop = Math.max(0, offsetTop - (list.clientHeight - rowRect.height) / 2);
+      list.scrollTo({ top: targetTop, behavior: 'smooth' });
+    }
+  }, [activeSegmentId, isEditingText]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -522,7 +527,7 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
       </div>
 
       {/* Caption cue list */}
-      <div className="flex-1 overflow-y-auto divide-y divide-[#1C1F26]">
+      <div ref={listRef} className="flex-1 overflow-y-auto divide-y divide-[#1C1F26]">
         {filtered.length === 0 ? (
           <div className="px-5 py-12 text-center space-y-2">
             <p className="text-sm font-medium text-[#D4D8DF]">
@@ -546,8 +551,8 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
           </div>
         ) : (
           filtered.map((seg) => {
-            const indexInAll = segments.findIndex((s) => s.id === seg.id);
-            const isActive = activeSegment?.id === seg.id;
+            const indexInAll = segmentIndexMap.get(seg.id) ?? -1;
+            const isActive = activeSegmentId === seg.id;
             const isSelected = selectedId === seg.id;
             const speaker = speakerMap.get(seg.speakerId);
             const canMergeNext = indexInAll >= 0 && indexInAll < segments.length - 1;
@@ -714,3 +719,5 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
     </aside>
   );
 };
+
+export const TranscriptPanel = React.memo(TranscriptPanelComponent);

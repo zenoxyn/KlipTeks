@@ -24,6 +24,7 @@ import type {
 } from './types/caption';
 import {
   addSpeaker,
+  findActiveSegment,
   generateSrt,
   mergeSegments,
   parsePastedTranscript,
@@ -102,6 +103,9 @@ export default function App() {
   const isDesktop = useIsDesktop();
   const [project, setProject] = useState<VideoProject>(loadInitialProject);
   const [currentTime, setCurrentTime] = useState(0.5);
+  const [activeSegmentId, setActiveSegmentId] = useState<string | null>(
+    () => findActiveSegment(project.segments, 0.5)?.id ?? null,
+  );
   const [isPlaying, setIsPlaying] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [isExportOpen, setIsExportOpen] = useState(false);
@@ -114,6 +118,10 @@ export default function App() {
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const currentTimeRef = useRef(currentTime);
+  const segmentsRef = useRef(project.segments);
+  currentTimeRef.current = currentTime;
+  segmentsRef.current = project.segments;
 
   // Persist project changes safely
   useEffect(() => {
@@ -124,13 +132,22 @@ export default function App() {
     }
   }, [project]);
 
+  // Keep active segment aligned after edits, deletes, paste, or transcription
+  useEffect(() => {
+    const t = videoRef.current?.currentTime ?? currentTimeRef.current;
+    const nextId = findActiveSegment(project.segments, t)?.id ?? null;
+    setActiveSegmentId((prev) => (prev === nextId ? prev : nextId));
+  }, [project.segments]);
+
   const handleSeek = useCallback(
     (time: number) => {
       const clamped = Math.max(0, Math.min(project.duration, time));
       if (videoRef.current) {
         videoRef.current.currentTime = clamped;
       }
+      currentTimeRef.current = clamped;
       setCurrentTime(clamped);
+      setActiveSegmentId(findActiveSegment(segmentsRef.current, clamped)?.id ?? null);
     },
     [project.duration],
   );
@@ -152,9 +169,10 @@ export default function App() {
 
   const handleSkip = useCallback(
     (delta: number) => {
-      handleSeek(currentTime + delta);
+      const base = videoRef.current?.currentTime ?? currentTimeRef.current;
+      handleSeek(base + delta);
     },
-    [currentTime, handleSeek],
+    [handleSeek],
   );
 
   const handleToggleMute = useCallback(() => {
@@ -341,8 +359,9 @@ export default function App() {
   }, []);
 
   const handleAddSegment = useCallback(() => {
+    const now = videoRef.current?.currentTime ?? currentTimeRef.current;
     setProject((prev) => {
-      const start = Number(Math.max(0, Math.min(prev.duration - 1, currentTime)).toFixed(2));
+      const start = Number(Math.max(0, Math.min(prev.duration - 1, now)).toFixed(2));
       const end = Number(Math.min(prev.duration, start + 2.5).toFixed(2));
       const text = 'Tulis caption baru di sini';
       const newSeg: CaptionSegment = {
@@ -357,7 +376,7 @@ export default function App() {
       const next = [...prev.segments, newSeg].sort((a, b) => a.start - b.start);
       return { ...prev, segments: next, updatedAt: Date.now() };
     });
-  }, [currentTime]);
+  }, []);
 
   const handleApplyTranscript = useCallback(
     (rawText: string, mode: 'replace' | 'append') => {
@@ -414,7 +433,9 @@ export default function App() {
   const handleResetProject = useCallback(() => {
     const fresh = createDefaultProject();
     setProject(fresh);
+    currentTimeRef.current = 0.5;
     setCurrentTime(0.5);
+    setActiveSegmentId(findActiveSegment(fresh.segments, 0.5)?.id ?? null);
     setNotice({
       type: 'info',
       message: 'Klip dikembalikan ke versi awal lengkap dengan caption bawaan.',
@@ -568,7 +589,9 @@ export default function App() {
         },
         updatedAt: Date.now(),
       }));
+      currentTimeRef.current = 0;
       setCurrentTime(0);
+      setActiveSegmentId(null);
       setIsPlaying(false);
       setIsUploading(false);
 
@@ -699,7 +722,7 @@ export default function App() {
           <TranscriptPanel
             segments={project.segments}
             speakers={project.speakers}
-            currentTime={currentTime}
+            activeSegmentId={activeSegmentId}
             duration={project.duration}
             onSeek={handleSeek}
             onUpdateSegment={handleUpdateSegment}
@@ -729,6 +752,7 @@ export default function App() {
             hook={project.hook}
             videoRef={videoRef}
             onTimeUpdate={setCurrentTime}
+            onActiveSegmentChange={setActiveSegmentId}
             onPlayStateChange={setIsPlaying}
             onDurationDetected={handleDurationDetected}
             onTogglePlay={handleTogglePlay}
@@ -768,6 +792,7 @@ export default function App() {
               hook={project.hook}
               videoRef={videoRef}
               onTimeUpdate={setCurrentTime}
+              onActiveSegmentChange={setActiveSegmentId}
               onPlayStateChange={setIsPlaying}
               onDurationDetected={handleDurationDetected}
               onTogglePlay={handleTogglePlay}
@@ -809,7 +834,7 @@ export default function App() {
               <TranscriptPanel
                 segments={project.segments}
                 speakers={project.speakers}
-                currentTime={currentTime}
+                activeSegmentId={activeSegmentId}
                 duration={project.duration}
                 onSeek={handleSeek}
                 onUpdateSegment={handleUpdateSegment}

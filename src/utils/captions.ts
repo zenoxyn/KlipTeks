@@ -390,7 +390,7 @@ export function generateAss(
   const fontSize = Math.round(style.fontSize * scaleFactor);
   const outline = style.boxBackground
     ? Math.max(8, Math.round(14 * scaleFactor))
-    : Number((style.outlineWidth * scaleFactor).toFixed(1));
+    : Number((style.outlineWidth * scaleFactor).toFixed(2));
   const shadow = style.boxBackground ? 0 : Number((3 * scaleFactor).toFixed(1));
   const borderStyle = style.boxBackground ? 3 : 1;
 

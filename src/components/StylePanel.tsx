@@ -29,7 +29,7 @@ interface StylePanelProps {
 
 type InspectorTab = 'gaya' | 'hook';
 
-export const StylePanel: React.FC<StylePanelProps> = ({
+const StylePanelComponent: React.FC<StylePanelProps> = ({
   styleConfig,
   hook,
   trim,
@@ -322,7 +322,7 @@ export const StylePanel: React.FC<StylePanelProps> = ({
                     Tebal Garis Tepi
                   </label>
                   <span className="font-mono tabular-nums text-[#D4D8DF]">
-                    {styleConfig.outlineWidth}px
+                    {Number(styleConfig.outlineWidth.toFixed(1))}px
                   </span>
                 </div>
                 <input
@@ -330,9 +330,10 @@ export const StylePanel: React.FC<StylePanelProps> = ({
                   type="range"
                   min={0}
                   max={10}
+                  step={0.1}
                   value={styleConfig.outlineWidth}
                   onChange={(e) =>
-                    onUpdateStyle({ outlineWidth: Number(e.target.value) })
+                    onUpdateStyle({ outlineWidth: Number(Number(e.target.value).toFixed(1)) })
                   }
                   className="w-full studio-slider"
                 />
@@ -593,3 +594,5 @@ export const StylePanel: React.FC<StylePanelProps> = ({
     </aside>
   );
 };
+
+export const StylePanel = React.memo(StylePanelComponent);
